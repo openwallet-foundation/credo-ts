@@ -20,6 +20,8 @@ import type {
   DidCreateResult,
   DidDeactivateOptions,
   DidDeactivateResult,
+  DidDereferenceVerificationMethodOptions,
+  DidDereferencingOptions,
   DidResolutionOptions,
   DidUpdateOptions,
   DidUpdateResult,
@@ -98,6 +100,25 @@ export class DidsApi {
    */
   public resolveDidDocument(didUrl: string) {
     return this.didResolverService.resolveDidDocument(this.agentContext, didUrl)
+  }
+
+  /**
+   * Dereference a did url to the verification method or service its did document lists under that id. Use
+   * {@link DidsApi.resolve} for a did document. Errors are returned in the metadata. The DID Core parameters `versionId`,
+   * `versionTime`, `service`, `relativeRef` and `hl` are not supported yet.
+   *
+   * Follows the interface as defined in https://www.w3.org/TR/did-1.0/#did-url-dereferencing
+   */
+  public dereference(didUrl: string, options?: DidDereferencingOptions) {
+    return this.didResolverService.dereference(this.agentContext, didUrl, options)
+  }
+
+  /**
+   * Dereference a did url to a verification method, listed under one of `allowedPurposes` when given, and its did
+   * document. Throws when the did can not be resolved or the method is not found.
+   */
+  public dereferenceVerificationMethod(didUrl: string, options?: DidDereferenceVerificationMethodOptions) {
+    return this.didResolverService.dereferenceVerificationMethod(this.agentContext, didUrl, options)
   }
 
   /**

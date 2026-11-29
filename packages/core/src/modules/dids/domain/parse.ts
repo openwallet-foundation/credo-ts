@@ -17,6 +17,14 @@ export function tryParseDid(did: string): ParsedDid | null {
 }
 
 /**
+ * Returns the names of the parameters in a query, which did-resolver returns as one string, decoded as did methods do
+ * (RFC 3986, so '+' stays '+'). Throws for percent-encoding that is not UTF-8.
+ */
+export function getDidUrlQueryParameterNames(query: string) {
+  return query.split('&').map((parameter) => decodeURIComponent(parameter.split('=')[0]))
+}
+
+/**
  * Resolves a reference in a did document, such as '#key', '?key=1' or 'keys/1', against its did. did-resolver only
  * parses absolute did urls and `URL` cannot use a did as base, so this applies RFC 3986 section 5 with the method name
  * and method specific id as authority and an empty base path. https://www.w3.org/TR/did-1.0/#relative-did-urls
