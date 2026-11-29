@@ -83,7 +83,11 @@ export class DidResolverService {
     } = options
     const { cacheKey, cacheScope } = this.getCacheKeyAndScope(parsed)
 
-    if (resolver.allowsCaching && useCache) {
+    // A query can select another version of the document. The cache and local record only hold the current one, and
+    // which parameters a did method reads is not known here.
+    const hasQuery = parsed.query !== undefined
+
+    if (resolver.allowsCaching && useCache && !hasQuery) {
       const cache = agentContext.dependencyManager.resolve(CacheModuleConfig).cache
       const cachedDidDocument = await cache.get<DidResolutionResult & { didDocument: Record<string, unknown> }>(
         agentContext,
@@ -104,7 +108,7 @@ export class DidResolverService {
     }
 
     // TODO: we should store the document for future reference
-    if (resolver.allowsLocalDidRecord && useLocalCreatedDidRecord) {
+    if (resolver.allowsLocalDidRecord && useLocalCreatedDidRecord && !hasQuery) {
       // TODO: did should have tag whether a did document is present in the did record
       const [didRecord] = await this.didRepository.getCreatedDids(agentContext, {
         did: parsed.did,
@@ -138,7 +142,7 @@ export class DidResolverService {
       },
     }
 
-    if (resolutionResult.didDocument && resolver.allowsCaching && persistInCache) {
+    if (resolutionResult.didDocument && resolver.allowsCaching && persistInCache && !hasQuery) {
       const cache = agentContext.dependencyManager.resolve(CacheModuleConfig).cache
       await cache.set(
         agentContext,

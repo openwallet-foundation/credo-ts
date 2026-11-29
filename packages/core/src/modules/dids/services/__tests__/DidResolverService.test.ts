@@ -686,6 +686,29 @@ describe('DidResolverService', () => {
       expect(resolve).not.toHaveBeenCalled()
     })
 
+    it.each([`${did}?versionId=1`, `${did}?anything`, `${did}?`])(
+      'does not read or write the cache or local record for %s',
+      async (didUrl) => {
+        getCreatedDids.mockResolvedValue([new DidRecord({ did, didDocument, role: DidDocumentRole.Created })])
+
+        await service.resolve(context, didUrl)
+        await service.resolve(context, didUrl)
+        expect(resolve).toHaveBeenCalledTimes(2)
+        expect(getCreatedDids).not.toHaveBeenCalled()
+
+        getCreatedDids.mockResolvedValue([])
+        expect((await service.resolve(context, did)).didResolutionMetadata.servedFromCache).toBe(false)
+        expect(resolve).toHaveBeenCalledTimes(3)
+      }
+    )
+
+    it('does not serve a cached document for a did url with a query', async () => {
+      await service.resolve(context, did)
+
+      expect((await service.resolve(context, `${did}?versionId=1`)).didResolutionMetadata.servedFromCache).toBe(false)
+      expect(resolve).toHaveBeenCalledTimes(2)
+    })
+
     it('resolves once per call', async () => {
       const spy = vi.spyOn(service, 'resolve')
 
