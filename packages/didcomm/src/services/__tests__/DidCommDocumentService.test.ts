@@ -223,6 +223,33 @@ describe('DidCommDocumentService', () => {
       expect(resolved).toHaveLength(1)
     })
 
+    test('resolves the service a DID URL identifies when the service id is relative', async () => {
+      const did = 'did:example:relative'
+      const recipientKey: VerificationMethod = {
+        type: 'Ed25519VerificationKey2018',
+        controller: did,
+        id: '#key-1',
+        publicKeyBase58: 'GyYtYWU1vjwd5PFJM4VSX5aUiSV3TyZMuLBJBTQvfdF8',
+      }
+      const createService = (id: string, serviceEndpoint: string) =>
+        new DidCommV1Service({ id, serviceEndpoint, recipientKeys: [recipientKey.id], priority: 0 })
+      mockFunction(didResolverService.resolveDidDocument).mockResolvedValue(
+        new DidDocument({
+          id: did,
+          verificationMethod: [recipientKey],
+          authentication: [recipientKey.id],
+          service: [
+            createService('#inline-0', 'https://first.example'),
+            createService('#inline-1', 'https://second.example'),
+          ],
+        })
+      )
+
+      const resolved = await didCommDocumentService.resolveServicesFromDid(agentContext, `${did}#inline-1`)
+
+      expect(resolved.map(({ serviceEndpoint }) => serviceEndpoint)).toEqual(['https://second.example'])
+    })
+
     test('resolves NewDidCommV2Service routingKeys for mediation (DIDCommMessaging endpoint)', async () => {
       const publicKeyBase58Ed25519 = 'GyYtYWU1vjwd5PFJM4VSX5aUiSV3TyZMuLBJBTQvfdF8'
       const publicKeyBase58X25519 = 'S3AQEEKkGYrrszT9D55ozVVX2XixYp8uynqVm4okbud'
@@ -749,6 +776,31 @@ describe('DidCommDocumentService', () => {
         'did:example:frag#v2'
       )
       expect(result.versions).toEqual(['v2'])
+    })
+
+    test('v1 only when fragment selects a v1 service with a relative id', async () => {
+      mockFunction(didResolverService.resolveDidDocument).mockResolvedValue(
+        new DidDocument({
+          context: ['https://w3id.org/did/v1'],
+          id: 'did:example:frag',
+          service: [
+            new DidCommV1Service({
+              id: '#v1',
+              serviceEndpoint: 'https://v1.example',
+              recipientKeys: ['did:example:frag#key-1'],
+            }),
+            new NewDidCommV2Service({
+              id: '#v2',
+              serviceEndpoint: new NewDidCommV2ServiceEndpoint({ uri: 'https://v2.example', accept: ['didcomm/v2'] }),
+            }),
+          ],
+        })
+      )
+      const result = await didCommDocumentService.getSupportedDidCommVersionsFromDidDoc(
+        agentContext,
+        'did:example:frag#v1'
+      )
+      expect(result.versions).toEqual(['v1'])
     })
   })
 
