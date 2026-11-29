@@ -33,7 +33,7 @@ import type { OpenId4VcVerificationTypes } from './OpenId4VcTrustedIssuersVerifi
 
 import {
   type CredoJwtSigner,
-  getPublicJwkFromDid,
+  getPublicJwkFromDidUrl,
   supportedResponseEncryptionContentAlgorithms,
   supportedResponseEncryptionKeyAgreementAlgorithms,
 } from './utils'
@@ -218,7 +218,7 @@ export function getOid4vcJwtVerifyCallback(
     let jwsSigner: JwsSignerWithJwk | undefined
 
     if (signer.method === 'did') {
-      const didPublicJwk = await getPublicJwkFromDid(agentContext, signer.didUrl)
+      const didPublicJwk = await getPublicJwkFromDidUrl(agentContext, signer.didUrl)
       jwsSigner = {
         method: 'did',
         didUrl: signer.didUrl,
@@ -411,7 +411,7 @@ export function getOid4vcJwtSignCallback(agentContext: AgentContext): SignJwtCal
     // TOOD: createJwsCompact should return the Jwk, so we don't have to reoslve it here
     const publicJwk =
       signer.method === 'did'
-        ? await getPublicJwkFromDid(agentContext, signer.didUrl)
+        ? await getPublicJwkFromDidUrl(agentContext, signer.didUrl)
         : Kms.PublicJwk.fromUnknown(signer.publicJwk)
     // A `kid` on the signer is the kms key id, which the jwk in the header doesn't include
     const signingKey = signer.kid ? Kms.PublicJwk.fromUnknown({ ...publicJwk.toJson(), kid: signer.kid }) : publicJwk
