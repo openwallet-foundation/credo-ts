@@ -50,8 +50,9 @@ export async function validateProofPurposeVerificationRelationship(
   const didApi = agentContext.dependencyManager.resolve(DidsApi)
 
   try {
-    const didDocument = await didApi.resolveDidDocument(proof.verificationMethod)
-    didDocument.dereferenceKey(proof.verificationMethod, [verificationRelationship])
+    await didApi.dereferenceVerificationMethod(proof.verificationMethod, {
+      allowedPurposes: [verificationRelationship],
+    })
   } catch (error) {
     return createInvalidResult(
       createProofVerificationIssue(

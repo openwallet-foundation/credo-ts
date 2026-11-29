@@ -1,4 +1,4 @@
-import { getAgentConfig, getAgentContext } from '../../../../../tests/helpers'
+import { getAgentConfig, getAgentContext, mockDereferenceVerificationMethod } from '../../../../../tests/helpers'
 import type { AgentContext } from '../../../../agent/context'
 import { CredoError } from '../../../../error'
 import { DidDocument, DidResolverService, DidsApi, VerificationMethod } from '../../../dids'
@@ -258,13 +258,13 @@ describe('W3cV2DataIntegrityCredentialService', () => {
       config: { validitySkewSeconds: 30 },
       dependencyManager: {
         resolve: vi.fn().mockReturnValue({
-          resolveDidDocument: vi.fn().mockResolvedValue({
+          dereferenceVerificationMethod: mockDereferenceVerificationMethod(async () => ({
             id: testIssuerDid,
             dereferenceKey: vi.fn().mockReturnValue({
               id: testIssuerVerificationMethod,
               controller: testIssuerDid,
             }),
-          }),
+          })),
         }),
       },
     } as never
@@ -806,7 +806,9 @@ describe('W3cV2DataIntegrityCredentialService', () => {
         config: {},
         dependencyManager: {
           resolve: vi.fn().mockReturnValue({
-            resolveDidDocument: vi.fn(async (didUrl: string) => documents[didUrl.split('#')[0]]),
+            dereferenceVerificationMethod: mockDereferenceVerificationMethod(
+              async (didUrl) => documents[didUrl.split('#')[0]]
+            ),
           }),
         },
       } as never
@@ -931,7 +933,9 @@ describe('W3cV2DataIntegrityCredentialService', () => {
       return {
         dependencyManager: {
           resolve: vi.fn().mockReturnValue({
-            resolveDidDocument: vi.fn(async (didUrl: string) => documents[didUrl.split('#')[0]]),
+            dereferenceVerificationMethod: mockDereferenceVerificationMethod(
+              async (didUrl) => documents[didUrl.split('#')[0]]
+            ),
           }),
         },
       } as never
@@ -1014,23 +1018,25 @@ describe('W3cV2DataIntegrityCredentialService', () => {
         registerInstances: [[DidResolverService, {}]],
       })
 
+      const resolveDidDocument = vi.fn().mockResolvedValue({
+        id: verificationMethod.split('#')[0],
+        dereferenceKey: vi.fn().mockReturnValue({
+          id: verificationMethod,
+          controller: verificationMethod.split('#')[0],
+          type: 'JsonWebKey2020',
+          publicKeyJwk: publicJwk,
+        }),
+        dereferenceVerificationMethod: vi.fn().mockReturnValue({
+          id: verificationMethod,
+          controller: verificationMethod.split('#')[0],
+          type: 'JsonWebKey2020',
+          publicKeyJwk: publicJwk,
+        }),
+      })
       const mockDidsApi = {
         getCreatedDids: vi.fn().mockResolvedValue([]),
-        resolveDidDocument: vi.fn().mockResolvedValue({
-          id: verificationMethod.split('#')[0],
-          dereferenceKey: vi.fn().mockReturnValue({
-            id: verificationMethod,
-            controller: verificationMethod.split('#')[0],
-            type: 'JsonWebKey2020',
-            publicKeyJwk: publicJwk,
-          }),
-          dereferenceVerificationMethod: vi.fn().mockReturnValue({
-            id: verificationMethod,
-            controller: verificationMethod.split('#')[0],
-            type: 'JsonWebKey2020',
-            publicKeyJwk: publicJwk,
-          }),
-        }),
+        resolveDidDocument,
+        dereferenceVerificationMethod: mockDereferenceVerificationMethod(resolveDidDocument),
       }
 
       const mockKeyManagementApi = {

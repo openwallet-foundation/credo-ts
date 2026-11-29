@@ -3,7 +3,7 @@ import { AgentContext } from '../../agent'
 import type { HashName } from '../../crypto'
 import { CredoError } from '../../error'
 import { TypedArrayEncoder } from '../../utils'
-import { type DidPurpose, DidResolverService, DidsApi, getPublicJwkFromVerificationMethod, parseDid } from '../dids'
+import { type DidPurpose, DidsApi, getPublicJwkFromVerificationMethod, parseDid } from '../dids'
 import { isKnownJwaSignatureAlgorithm, type Jwk, KeyManagementApi, PublicJwk } from '../kms'
 import type { EncodedX509Certificate } from '../x509/X509ServiceOptions'
 import { SdJwtVcError } from './SdJwtVcError'
@@ -14,20 +14,6 @@ export async function resolveSigningPublicJwkFromDidUrl(agentContext: AgentConte
 
   const { publicJwk } = await dids.resolveVerificationMethodFromCreatedDidRecord(didUrl)
   return publicJwk
-}
-
-export async function resolveDidUrl(
-  agentContext: AgentContext,
-  didUrl: string,
-  purposes: DidPurpose[] = ['assertionMethod']
-) {
-  const didResolver = agentContext.dependencyManager.resolve(DidResolverService)
-  const didDocument = await didResolver.resolveDidDocument(agentContext, didUrl)
-
-  return {
-    verificationMethod: didDocument.dereferenceKey(didUrl, purposes),
-    didDocument,
-  }
 }
 
 /**
@@ -58,7 +44,9 @@ export async function extractKeyFromHolderBinding(
     if (forSigning) {
       publicJwk = await resolveSigningPublicJwkFromDidUrl(agentContext, holder.didUrl)
     } else {
-      const { verificationMethod, didDocument } = await resolveDidUrl(agentContext, holder.didUrl, didPurposes)
+      const { verificationMethod, didDocument } = await agentContext.dependencyManager
+        .resolve(DidsApi)
+        .dereferenceVerificationMethod(holder.didUrl, { allowedPurposes: didPurposes ?? ['assertionMethod'] })
       publicJwk = getPublicJwkFromVerificationMethod(verificationMethod)
       did = didDocument.id
     }

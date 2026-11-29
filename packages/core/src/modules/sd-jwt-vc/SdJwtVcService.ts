@@ -10,7 +10,7 @@ import { injectable } from '../../plugins'
 import type { Query, QueryOptions } from '../../storage/StorageService'
 import { dateToSeconds, IntegrityVerifier, JsonEncoder, nowInSeconds, TypedArrayEncoder } from '../../utils'
 import { isAllowedHttpUrl } from '../../utils/uri'
-import { getPublicJwkFromVerificationMethod, parseDid } from '../dids'
+import { DidsApi, getPublicJwkFromVerificationMethod, parseDid } from '../dids'
 import { checkKmsKeyReferences, KeyManagementApi, PublicJwk } from '../kms'
 import { getStatusListSignerKeyPurposeOptions } from '../token-status-list/assertStatusListSignerKeyPurpose'
 import { TokenStatusListModuleConfig } from '../token-status-list/TokenStatusListModuleConfig'
@@ -40,7 +40,6 @@ import {
   getSdJwtSigner,
   getSdJwtVerifier,
   parseHolderBindingFromCredential,
-  resolveDidUrl,
   resolveSigningPublicJwkFromDidUrl,
   setJwkAlgFromJwtHeader,
 } from './utils'
@@ -510,7 +509,9 @@ export class SdJwtVcService {
       if (forSigning) {
         publicJwk = await resolveSigningPublicJwkFromDidUrl(agentContext, issuer.didUrl)
       } else {
-        const { verificationMethod } = await resolveDidUrl(agentContext, issuer.didUrl)
+        const { verificationMethod } = await agentContext.dependencyManager
+          .resolve(DidsApi)
+          .dereferenceVerificationMethod(issuer.didUrl, { allowedPurposes: ['assertionMethod'] })
         publicJwk = getPublicJwkFromVerificationMethod(verificationMethod)
       }
 
@@ -797,7 +798,9 @@ export class SdJwtVcService {
       }
 
       const didUrl = getIssuerDidUrl(statusListIssuerDid, header.kid)
-      const { verificationMethod } = await resolveDidUrl(agentContext, didUrl)
+      const { verificationMethod } = await agentContext.dependencyManager
+        .resolve(DidsApi)
+        .dereferenceVerificationMethod(didUrl, { allowedPurposes: ['assertionMethod'] })
       const publicJwk = getPublicJwkFromVerificationMethod(verificationMethod)
       setJwkAlgFromJwtHeader(publicJwk, header.alg)
       return getSdJwtVerifier(agentContext, publicJwk)(data, signatureBase64Url)
