@@ -10,6 +10,7 @@ import {
   getEd25519VerificationKey2018,
   getX25519KeyAgreementKey2019,
   IndyAgentService,
+  JsonTransformer,
   Kms,
   NewDidCommV2Service,
   NewDidCommV2ServiceEndpoint,
@@ -394,6 +395,52 @@ describe('DidCommDocumentService', () => {
       expect(resolved.routingKeys[0].equals(mediatorKeyAgreementKey)).toBe(true)
       expect(resolved.routingKeys[0].keyId).toBe('did:example:mediator#kx')
       expect(resolved.routingKeys[1].equals(bareDidKeyRoutingKey)).toBe(true)
+    })
+
+    test('resolves a DIDComm v2.0 service whose serviceEndpoint is a string', async () => {
+      const mediatorKeyAgreementKey = Kms.PublicJwk.fromPublicKey({
+        kty: 'OKP',
+        crv: 'X25519',
+        publicKey: new Uint8Array(32).fill(7),
+      })
+      const mediatorDoc = new DidDocument({
+        id: 'did:example:mediator',
+        verificationMethod: [
+          {
+            id: 'did:example:mediator#kx',
+            type: 'X25519KeyAgreementKey2019',
+            controller: 'did:example:mediator',
+            publicKeyBase58: TypedArrayEncoder.toBase58(mediatorKeyAgreementKey.publicKey.publicKey),
+          },
+        ],
+        keyAgreement: ['did:example:mediator#kx'],
+      })
+      // Parsed from JSON, as resolvers do, so the service keeps its DIDCommMessaging type
+      const aliceDoc = JsonTransformer.fromJSON(
+        {
+          id: 'did:example:alice',
+          service: [
+            {
+              id: 'did:example:alice#dm',
+              type: 'DIDCommMessaging',
+              serviceEndpoint: 'https://mediator.example/didcomm',
+              routingKeys: ['did:example:mediator#kx'],
+              accept: ['didcomm/v2'],
+            },
+          ],
+        },
+        DidDocument
+      )
+      mockFunction(didResolverService.resolveDidDocument).mockImplementation(async (_, did) =>
+        did.startsWith('did:example:mediator') ? mediatorDoc : aliceDoc
+      )
+
+      const resolved = await didCommDocumentService.resolveServicesFromDid(agentContext, 'did:example:alice')
+
+      expect(resolved).toHaveLength(1)
+      expect(resolved[0].serviceEndpoint).toBe('https://mediator.example/didcomm')
+      expect(resolved[0].routingKeys).toHaveLength(1)
+      expect(resolved[0].routingKeys[0].equals(mediatorKeyAgreementKey)).toBe(true)
     })
 
     test('uses one keyAgreement hop for a DIDComm v2 mediator DID endpoint', async () => {
