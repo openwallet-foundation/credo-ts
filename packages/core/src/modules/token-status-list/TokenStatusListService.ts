@@ -121,12 +121,21 @@ export class TokenStatusListService {
           alg: options.alg,
           typ: 'statuslist+jwt',
         })
+        // A relative kid can only hold a fragment, so any other did url is written in full
+        const didSigner = options.signer.method === 'did' ? parseDid(options.signer.didUrl) : undefined
         const headerWithKeyReference = {
           ...header,
           ...(options.signer.method === 'x5c'
             ? { x5c: options.signer.x5c.map((cert) => cert.toString('base64')) }
             : {}),
-          ...(options.signer.method === 'did' ? { kid: `#${parseDid(options.signer.didUrl).fragment}` } : {}),
+          ...(didSigner
+            ? {
+                kid:
+                  didSigner.didUrl === `${didSigner.did}#${didSigner.fragment}`
+                    ? `#${didSigner.fragment}`
+                    : didSigner.didUrl,
+              }
+            : {}),
         }
 
         const jwsService = agentContext.dependencyManager.resolve(JwsService)

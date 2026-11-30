@@ -4,7 +4,8 @@ import { Agent } from '../../../agent/Agent'
 import { JwsService, Jwt } from '../../../crypto'
 import { CredoError } from '../../../error'
 import { KeyManagementApi, KnownJwaSignatureAlgorithms, PublicJwk } from '../../../modules/kms'
-import { DidKey, parseDid } from '../../dids'
+import { DidDocument, DidKey, getJsonWebKey2020, parseDid, VerificationMethod } from '../../dids'
+import { getIssuerDidUrl } from '../../sd-jwt-vc/utils'
 import { X509Certificate, X509Service } from '../../x509'
 import type { CreateTokenStatusListOptions, UpdateTokenStatusListOptions } from '../TokenStatusListOptions'
 import { TokenStatusListService } from '../TokenStatusListService'
@@ -181,6 +182,38 @@ describe('TokenStatusListService', () => {
           resolveJwsSigner: () => ({ method: 'did', didUrl, jwk: key }),
         })
       ).resolves.toBeTruthy()
+    })
+
+    test('writes the full did url as kid when the verification method id is not a fragment', async () => {
+      const did = 'did:web:status-issuer.example'
+      const verificationMethodId = `${did}/keys/1`
+      const pathKey = await kms.createKey({ type: { kty: 'EC', crv: 'P-256' } })
+      await agent.dids.import({
+        did,
+        didDocument: new DidDocument({
+          id: did,
+          verificationMethod: [
+            new VerificationMethod(
+              getJsonWebKey2020({ did, verificationMethodId, publicJwk: PublicJwk.fromPublicJwk(pathKey.publicJwk) })
+            ),
+          ],
+          assertionMethod: [verificationMethodId],
+        }),
+        keys: [{ didDocumentRelativeKeyId: '/keys/1', kmsKeyId: pathKey.keyId }],
+      })
+
+      const result = await tokenStatusListService.createTokenStatusList(agentContext, {
+        format: 'jwt',
+        alg: KnownJwaSignatureAlgorithms.ES256,
+        statusList: { statusListLength: 16, bitsPerStatus: 1 },
+        statusListUri: 'https://example.com/status/2',
+        signer: { method: 'did', didUrl: verificationMethodId },
+      })
+
+      const { header, payload } = Jwt.fromSerializedJwt(result.statusList as string)
+      expect(header.kid).toStrictEqual(verificationMethodId)
+      // The did url a verifier builds from iss and kid
+      expect(getIssuerDidUrl(payload.iss as string, header.kid)).toStrictEqual(verificationMethodId)
     })
   })
 
