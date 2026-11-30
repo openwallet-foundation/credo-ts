@@ -69,11 +69,11 @@ export function handleTokenRequest(config: OpenId4VcIssuerModuleConfig) {
       switch (grant.grantType) {
         case preAuthorizedCodeGrantIdentifier:
           allowedStates = [OpenId4VcIssuanceSessionState.OfferCreated, OpenId4VcIssuanceSessionState.OfferUriRetrieved]
-          query = { preAuthorizedCode: grant.preAuthorizedCode }
+          query = { issuerId: issuer.issuerId, preAuthorizedCode: grant.preAuthorizedCode }
           break
         case authorizationCodeGrantIdentifier:
           allowedStates = [OpenId4VcIssuanceSessionState.AuthorizationGranted]
-          query = { authorizationCode: grant.code }
+          query = { issuerId: issuer.issuerId, authorizationCode: grant.code }
           break
         case refreshTokenGrantIdentifier:
           allowedStates = [
@@ -95,6 +95,7 @@ export function handleTokenRequest(config: OpenId4VcIssuerModuleConfig) {
             )
           }
           query = {
+            issuerId: issuer.issuerId,
             preAuthorizedCode: parsedRefreshToken.preAuthorizedCode,
             issuerState: parsedRefreshToken.issuerState,
           }
