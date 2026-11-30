@@ -703,20 +703,35 @@ export class DidCommMediationRecipientApi {
    * Requests mediation for a given connection and sets that as default mediator.
    * Automatically selects v1 or v2 flow based on the connection's DIDComm version.
    * For v2, also performs the post-grant keylist-update required by the CM 2.0 spec.
+   * Resumes an earlier call that did not finish: a granted mediation is set as default, and one that was never
+   * granted is requested again.
    */
   public async provision(connection: DidCommConnectionRecord): Promise<DidCommMediationRecord> {
     const isV2 = (connection.didcommVersion ?? 'v1') === 'v2'
     this.logger.debug(`Connection completed, requesting mediation (${isV2 ? 'v2' : 'v1'})`)
 
     let mediation = await this.findByConnectionId(connection.id)
-    if (mediation) {
-      this.logger.debug(`Mediator invitation has already been ${mediation.isReady ? 'granted' : 'requested'}`)
+    if (mediation?.isReady && mediation.getTag('default') === true) {
+      this.logger.debug('Mediator invitation has already been granted')
       return mediation
     }
 
-    this.logger.info(`Requesting mediation for connection ${connection.id}`)
-    mediation = await this.requestAndAwaitGrant(connection, 60000)
-    this.logger.debug('Mediation granted, setting as default mediator')
+    if (mediation && !mediation.isReady) {
+      // A grant is matched to its mediation record by connection id, so the old record goes before the new request.
+      this.logger.info(
+        `Mediation for connection ${connection.id} was never granted (${mediation.state}), requesting it again`
+      )
+      await this.mediationRepository.delete(this.agentContext, mediation)
+      mediation = null
+    }
+
+    if (mediation) {
+      this.logger.info(`Mediation for connection ${connection.id} was granted earlier, setting as default mediator`)
+    } else {
+      this.logger.info(`Requesting mediation for connection ${connection.id}`)
+      mediation = await this.requestAndAwaitGrant(connection, 60000)
+      this.logger.debug('Mediation granted, setting as default mediator')
+    }
     await this.setDefaultMediator(mediation)
     this.logger.debug('Default mediator set')
 
