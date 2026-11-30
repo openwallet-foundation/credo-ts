@@ -12,6 +12,8 @@ import type { DidCommModuleConfigOptions } from '../../../DidCommModuleConfig'
 import { DidCommConnectionRecord, DidCommHandshakeProtocol } from '../../connections'
 import { DidCommMediatorPickupStrategy } from '../DidCommMediatorPickupStrategy'
 import { DidCommMediationState } from '../models/DidCommMediationState'
+import { DidCommMediationRepository } from '../repository'
+import { DidCommMediationRecipientService } from '../services'
 
 const getRecipientAgentOptions = (
   useDidKeyInProtocols = true,
@@ -316,5 +318,90 @@ describe('mediator establishment', () => {
     expect(basicMessage.content).toBe(message)
 
     await recipientAgent.didcomm.mediationRecipient.stopMessagePickup()
+  })
+})
+
+describe('DidCommMediationRecipientApi provision', () => {
+  const agents: Array<{ shutdown(): Promise<void> }> = []
+
+  afterEach(async () => {
+    for (const agent of agents.splice(0)) {
+      await agent.shutdown()
+    }
+  })
+
+  async function connectRecipientToMediator() {
+    const mediatorMessages = new Subject<SubjectMessage>()
+    const recipientMessages = new Subject<SubjectMessage>()
+    const subjectMap = { 'rxjs:mediator': mediatorMessages }
+
+    const mediatorAgent = new Agent(getMediatorAgentOptions())
+    mediatorAgent.didcomm.registerOutboundTransport(new SubjectOutboundTransport(subjectMap))
+    mediatorAgent.didcomm.registerInboundTransport(new SubjectInboundTransport(mediatorMessages))
+    await mediatorAgent.initialize()
+    agents.push(mediatorAgent)
+
+    const mediatorOutOfBandRecord = await mediatorAgent.didcomm.oob.createInvitation({
+      label: 'mediator invitation',
+      handshake: true,
+      handshakeProtocols: [DidCommHandshakeProtocol.DidExchange],
+    })
+
+    // Without a mediator invitation in the config, provision only runs when the test calls it
+    const recipientAgent = new Agent(
+      getRecipientAgentOptions(undefined, undefined, {
+        transports: {
+          inbound: [new SubjectInboundTransport(recipientMessages)],
+          outbound: [new SubjectOutboundTransport(subjectMap)],
+        },
+      })
+    )
+    await recipientAgent.initialize()
+    agents.push(recipientAgent)
+
+    const { connectionRecord } = await recipientAgent.didcomm.oob.receiveInvitation(
+      mediatorOutOfBandRecord.outOfBandInvitation,
+      { label: 'recipient' }
+    )
+    if (!connectionRecord) {
+      throw new Error('expected connectionRecord')
+    }
+    const mediatorConnection = await recipientAgent.didcomm.connections.returnWhenIsConnected(connectionRecord.id)
+
+    return { mediatorAgent, recipientAgent, mediatorConnection }
+  }
+
+  test('requests mediation again when an earlier request was never granted', async () => {
+    const { mediatorAgent, recipientAgent, mediatorConnection } = await connectRecipientToMediator()
+    // Saved but never sent, like a request whose send failed
+    const { mediationRecord: neverGranted } = await recipientAgent.dependencyManager
+      .resolve(DidCommMediationRecipientService)
+      .createRequest(recipientAgent.context, mediatorConnection)
+
+    const mediation = await recipientAgent.didcomm.mediationRecipient.provision(mediatorConnection)
+
+    expect(mediation.id).not.toBe(neverGranted.id)
+    expect(mediation.state).toBe(DidCommMediationState.Granted)
+    expect(await recipientAgent.didcomm.mediationRecipient.findByConnectionId(mediatorConnection.id)).toMatchObject({
+      id: mediation.id,
+    })
+    expect(await recipientAgent.didcomm.mediationRecipient.findDefaultMediator()).toMatchObject({ id: mediation.id })
+    expect(
+      await mediatorAgent.dependencyManager.resolve(DidCommMediationRepository).getAll(mediatorAgent.context)
+    ).toHaveLength(1)
+  })
+
+  test('sets a mediation granted after its wait timed out as the default', async () => {
+    const { mediatorAgent, recipientAgent, mediatorConnection } = await connectRecipientToMediator()
+    // Granted without becoming the default, like a grant that arrived after provision stopped waiting
+    const grantedLate = await recipientAgent.didcomm.mediationRecipient.requestAndAwaitGrant(mediatorConnection)
+
+    const mediation = await recipientAgent.didcomm.mediationRecipient.provision(mediatorConnection)
+
+    expect(mediation.id).toBe(grantedLate.id)
+    expect(await recipientAgent.didcomm.mediationRecipient.findDefaultMediator()).toMatchObject({ id: grantedLate.id })
+    expect(
+      await mediatorAgent.dependencyManager.resolve(DidCommMediationRepository).getAll(mediatorAgent.context)
+    ).toHaveLength(1)
   })
 })

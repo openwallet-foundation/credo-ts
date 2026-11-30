@@ -470,6 +470,8 @@ export class DidCommMediationRecipientApi {
 
   /**
    * Requests mediation for a given connection and sets that as default mediator.
+   * Resumes an earlier call that did not finish: a granted mediation is set as default, and one that was never
+   * granted is requested again.
    *
    * @param connection connection record which will be used for mediation
    * @returns mediation record
@@ -479,15 +481,29 @@ export class DidCommMediationRecipientApi {
     this.logger.debug('Connection completed, requesting mediation')
 
     let mediation = await this.findByConnectionId(connection.id)
-    if (!mediation) {
+    if (mediation?.isReady && mediation.getTag('default') === true) {
+      this.logger.debug('Mediator invitation has already been granted')
+      return mediation
+    }
+
+    if (mediation && !mediation.isReady) {
+      // A grant is matched to its mediation record by connection id, so the old record goes before the new request.
+      this.logger.info(
+        `Mediation for connection ${connection.id} was never granted (${mediation.state}), requesting it again`
+      )
+      await this.mediationRepository.delete(this.agentContext, mediation)
+      mediation = null
+    }
+
+    if (mediation) {
+      this.logger.info(`Mediation for connection ${connection.id} was granted earlier, setting as default mediator`)
+    } else {
       this.logger.info(`Requesting mediation for connection ${connection.id}`)
       mediation = await this.requestAndAwaitGrant(connection, 60000) // TODO: put timeout as a config parameter
       this.logger.debug('Mediation granted, setting as default mediator')
-      await this.setDefaultMediator(mediation)
-      this.logger.debug('Default mediator set')
-    } else {
-      this.logger.debug(`Mediator invitation has already been ${mediation.isReady ? 'granted' : 'requested'}`)
     }
+    await this.setDefaultMediator(mediation)
+    this.logger.debug('Default mediator set')
 
     return mediation
   }
