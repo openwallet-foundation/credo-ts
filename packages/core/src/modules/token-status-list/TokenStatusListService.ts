@@ -25,9 +25,22 @@ import type {
   TokenStatusListResultFor,
   UpdateTokenStatusListOptions,
 } from './TokenStatusListOptions'
+import type { TokenStatusListSignerDid, TokenStatusListSignerX5c } from './TokenStatusListSigner'
 
 function emptyStatusList(input: Exclude<StatusListInput, StatusList>): StatusList {
   return new StatusList(new Array(input.statusListLength).fill(0), input.bitsPerStatus, input.aggregationUri)
+}
+
+function jwtSignerReference(signer: TokenStatusListSignerDid | TokenStatusListSignerX5c): {
+  header: { x5c: string[] } | { kid: string }
+  iss?: string
+} {
+  if (signer.method === 'x5c') {
+    return { header: { x5c: signer.x5c.map((cert) => cert.toString('base64')) } }
+  }
+
+  const { did, fragment } = parseDid(signer.didUrl)
+  return { header: { kid: `#${fragment}` }, iss: did }
 }
 
 /**
@@ -104,11 +117,12 @@ export class TokenStatusListService {
       }
 
       if (options.format === 'jwt') {
+        const signerReference = jwtSignerReference(options.signer)
         const basePayload: Record<string, unknown> = {
           ...options.additionalPayload,
           sub: options.statusListUri,
           iat: dateToSeconds(issuedAt),
-          ...(options.signer.method === 'did' ? { iss: parseDid(options.signer.didUrl).did } : {}),
+          ...(signerReference.iss ? { iss: signerReference.iss } : {}),
         }
         if (options.expiresAt !== undefined) {
           basePayload.exp = dateToSeconds(options.expiresAt)
@@ -121,13 +135,7 @@ export class TokenStatusListService {
           alg: options.alg,
           typ: 'statuslist+jwt',
         })
-        const headerWithKeyReference = {
-          ...header,
-          ...(options.signer.method === 'x5c'
-            ? { x5c: options.signer.x5c.map((cert) => cert.toString('base64')) }
-            : {}),
-          ...(options.signer.method === 'did' ? { kid: `#${parseDid(options.signer.didUrl).fragment}` } : {}),
-        }
+        const headerWithKeyReference = { ...header, ...signerReference.header }
 
         const jwsService = agentContext.dependencyManager.resolve(JwsService)
         const jws = await jwsService.createJwsCompact(agentContext, {
@@ -238,10 +246,21 @@ export class TokenStatusListService {
           statusList.setStatus(options.status.index, options.status.status)
         }
 
+        const signerReference = jwtSignerReference(options.signer)
+        const { iss: previousIss, ...previousClaims } = jwt.payload.toJson()
+        // The DID `iss` of a token signed through a DID names its signer, so it must not stay with a new x5c signer
+        const previousIssNamesDidSigner =
+          typeof jwt.header.kid === 'string' &&
+          jwt.header.x5c === undefined &&
+          typeof previousIss === 'string' &&
+          previousIss.startsWith('did:')
+
         const updatedPayload: Record<string, unknown> = {
-          ...jwt.payload.toJson(),
+          ...previousClaims,
+          ...(previousIss !== undefined && !previousIssNamesDidSigner ? { iss: previousIss } : {}),
           ...options.additionalPayload,
           iat: dateToSeconds(issuedAt),
+          ...(signerReference.iss ? { iss: signerReference.iss } : {}),
         }
         if (options.expiresAt !== undefined) {
           updatedPayload.exp = dateToSeconds(options.expiresAt)
@@ -254,7 +273,7 @@ export class TokenStatusListService {
         const { header, payload } = createHeaderAndPayload(
           statusList,
           updatedPayload as { sub: string; iat: number },
-          { ...jwt.header, alg: options.alg, typ: 'statuslist+jwt' } as {
+          { alg: options.alg, typ: 'statuslist+jwt', ...signerReference.header } as {
             alg: string
             typ: 'statuslist+jwt'
           }
