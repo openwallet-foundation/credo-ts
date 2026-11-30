@@ -1,5 +1,5 @@
 import { type BaseEvent, type DidDocumentKey, getDidPeer4ShortFormForEquivalence, Kms } from '@credo-ts/core'
-import { firstValueFrom, timeout } from 'rxjs'
+import { first, firstValueFrom, timeout } from 'rxjs'
 import type { MockInstance } from 'vitest'
 import { Agent } from '../../../../../core/src/agent/Agent'
 import {
@@ -24,6 +24,7 @@ import {
   waitForTrustPingReceivedEventSubject,
   waitForTrustPingResponseReceivedEventSubject,
 } from '../../../../../core/tests/helpers'
+import { DidCommMessageSender } from '../../../DidCommMessageSender'
 import { DidCommEnvelopeRegistry } from '../../../envelope'
 import { DidCommBasicMessageEventTypes } from '../../basic-messages'
 import {
@@ -35,7 +36,7 @@ import {
 } from '../../connections'
 import { InMemoryDidRegistry } from '../../connections/__tests__/InMemoryDidRegistry'
 import { DidCommOutOfBandService } from '../DidCommOutOfBandService'
-import { DidCommOutOfBandEventTypes, DidCommOutOfBandState } from '../domain'
+import { type DidCommHandshakeReusedEvent, DidCommOutOfBandEventTypes, DidCommOutOfBandState } from '../domain'
 
 const inMemoryDidsRegistry = new InMemoryDidRegistry()
 
@@ -99,6 +100,14 @@ describe('out of band implicit', () => {
     await faberAgent.shutdown()
     await aliceAgent.shutdown()
   })
+
+  const waitForReuse = (outOfBandId: string) =>
+    firstValueFrom(
+      faberAgent.events.observable<DidCommHandshakeReusedEvent>(DidCommOutOfBandEventTypes.HandshakeReused).pipe(
+        first((event) => event.payload.outOfBandRecord.id === outOfBandId),
+        timeout(10000)
+      )
+    )
 
   afterEach(async () => {
     const connections = await faberAgent.didcomm.connections.getAll()
@@ -673,6 +682,8 @@ describe('out of band implicit', () => {
           ourDid: publicDid,
           multiUseInvitation,
         })
+        const [faberConnection] = await faberAgent.didcomm.connections.getAll()
+        const reuse = waitForReuse(secondInvitation.id)
         const { connectionRecord, outOfBandRecord } = await aliceAgent.didcomm.oob.receiveInvitation(
           secondInvitation.outOfBandInvitation,
           { label: 'alice', reuseConnection: true }
@@ -681,6 +692,9 @@ describe('out of band implicit', () => {
         expect(await aliceAgent.didcomm.connections.findByInvitationDid(publicDid)).toHaveLength(1)
         expect(outOfBandRecord.state).toBe(DidCommOutOfBandState.Done)
 
+        // The reuse sends a trust ping with the invitation id, so the inviter does not wait for another message
+        expect((await reuse).payload.connectionRecord.id).toBe(faberConnection.id)
+
         const [faberPingReplay] = setupEventReplaySubjects(
           [faberAgent],
           [DidCommTrustPingEventTypes.DidCommTrustPingReceivedEvent]
@@ -688,17 +702,11 @@ describe('out of band implicit', () => {
         const ping = await aliceAgent.didcomm.connections.sendPing(existingConnection.id, {})
         const pingReceived = await waitForTrustPingReceivedEventSubject(faberPingReplay, { threadId: ping.threadId })
         await waitForTrustPingResponseReceivedEventSubject(aliceReplay, { threadId: ping.threadId })
-        expect(pingReceived.thread?.parentThreadId).toBe(secondInvitation.outOfBandInvitation.id)
+        expect(pingReceived.thread?.parentThreadId).toBeUndefined()
 
-        const faberConnections = await faberAgent.didcomm.connections.getAll()
-        expect(faberConnections).toHaveLength(1)
+        expect(await faberAgent.didcomm.connections.getAll()).toHaveLength(1)
         expect((await faberAgent.didcomm.oob.getById(secondInvitation.id)).state).toBe(state)
         expect(reused).toHaveBeenCalledTimes(1)
-        expect(reused.mock.calls[0][0].payload).toMatchObject({
-          reuseThreadId: ping.id,
-          connectionRecord: { id: faberConnections[0].id },
-          outOfBandRecord: { id: secondInvitation.id },
-        })
       } finally {
         faberAgent.events.off(DidCommOutOfBandEventTypes.HandshakeReused, reused)
       }
@@ -779,71 +787,138 @@ describe('out of band implicit', () => {
     expect(await faberAgent.didcomm.connections.getAll()).toHaveLength(1)
   })
 
+  test('v2 invitation on a shared DID: a message with its own pthid leaves the invitation id for the next message', async () => {
+    const reused = vi.fn()
+    faberAgent.events.on(DidCommOutOfBandEventTypes.HandshakeReused, reused)
+    try {
+      const publicDid = await createInMemoryDid(faberAgent, 'rxjs:faber', { withKeyAgreement: true })
+      const invitation = await faberAgent.didcomm.oob.createInvitation({ didCommVersion: 'v2', ourDid: publicDid })
+      const { connectionRecord } = await aliceAgent.didcomm.oob.receiveInvitation(invitation.outOfBandInvitation, {
+        label: 'alice',
+      })
+      if (!connectionRecord) throw new Error('Expected a connection')
+
+      await aliceAgent.didcomm.basicMessages.sendMessage(connectionRecord.id, 'own pthid', 'own-pthid')
+      const withOwnParent = await waitForBasicMessageSubject(faberMessageReplay, { content: 'own pthid' })
+      expect(withOwnParent.thread?.parentThreadId).toBe('own-pthid')
+      expect((await faberAgent.didcomm.oob.getById(invitation.id)).state).toBe(DidCommOutOfBandState.AwaitResponse)
+      expect(reused).not.toHaveBeenCalled()
+
+      const [faberPingReplay] = setupEventReplaySubjects(
+        [faberAgent],
+        [DidCommTrustPingEventTypes.DidCommTrustPingReceivedEvent]
+      )
+      const ping = await aliceAgent.didcomm.connections.sendPing(connectionRecord.id, {})
+      const pingReceived = await waitForTrustPingReceivedEventSubject(faberPingReplay, { threadId: ping.threadId })
+      expect(pingReceived.thread?.parentThreadId).toBe(invitation.outOfBandInvitation.id)
+
+      const faberConnections = await faberAgent.didcomm.connections.getAll()
+      expect(faberConnections).toHaveLength(1)
+      expect((await faberAgent.didcomm.oob.getById(invitation.id)).state).toBe(DidCommOutOfBandState.Done)
+      expect(reused).toHaveBeenCalledTimes(1)
+      expect(reused.mock.calls[0][0].payload).toMatchObject({
+        reuseThreadId: ping.id,
+        outOfBandRecord: { id: invitation.id },
+        connectionRecord: { id: faberConnections[0].id },
+      })
+    } finally {
+      faberAgent.events.off(DidCommOutOfBandEventTypes.HandshakeReused, reused)
+    }
+  })
+
   test.each([
-    { flow: 'with reuseConnection', reuseConnection: true },
-    { flow: 'on a shared DID', reuseConnection: false },
+    { first: 'reused the connection', firstReuses: true },
+    { first: 'opened the connection', firstReuses: false },
   ])(
-    'v2 invitation $flow: a message with its own pthid leaves the invitation id for the next message',
-    async ({ flow, reuseConnection }) => {
-      const reused = vi.fn()
-      faberAgent.events.on(DidCommOutOfBandEventTypes.HandshakeReused, reused)
-      try {
-        const publicDid = await createInMemoryDid(faberAgent, 'rxjs:faber', { withKeyAgreement: true })
-        let original: { aliceConnectionId: string; faberConnectionId: string } | undefined
-        if (reuseConnection) {
-          const firstInvitation = await faberAgent.didcomm.oob.createInvitation({
-            didCommVersion: 'v2',
-            ourDid: publicDid,
-          })
-          const { connectionRecord: existingConnection } = await aliceAgent.didcomm.oob.receiveInvitation(
-            firstInvitation.outOfBandInvitation,
-            { label: 'alice' }
-          )
-          if (!existingConnection) throw new Error('Expected a connection')
-          await aliceAgent.didcomm.basicMessages.sendMessage(existingConnection.id, `before ${flow}`)
-          await waitForBasicMessageSubject(faberMessageReplay, { content: `before ${flow}` })
-
-          const [faberExistingConnection] = await faberAgent.didcomm.connections.getAll()
-          original = { aliceConnectionId: existingConnection.id, faberConnectionId: faberExistingConnection.id }
-        }
-
+    'v2 invitation with reuseConnection: an earlier invitation that $first still gets its id',
+    async ({ first, firstReuses }) => {
+      const publicDid = await createInMemoryDid(faberAgent, 'rxjs:faber', { withKeyAgreement: true })
+      if (firstReuses) {
         const invitation = await faberAgent.didcomm.oob.createInvitation({ didCommVersion: 'v2', ourDid: publicDid })
         const { connectionRecord } = await aliceAgent.didcomm.oob.receiveInvitation(invitation.outOfBandInvitation, {
           label: 'alice',
-          reuseConnection,
         })
         if (!connectionRecord) throw new Error('Expected a connection')
-        if (original) expect(connectionRecord.id).toBe(original.aliceConnectionId)
-
-        await aliceAgent.didcomm.basicMessages.sendMessage(connectionRecord.id, `own pthid ${flow}`, 'own-pthid')
-        const withOwnParent = await waitForBasicMessageSubject(faberMessageReplay, { content: `own pthid ${flow}` })
-        expect(withOwnParent.thread?.parentThreadId).toBe('own-pthid')
-        expect((await faberAgent.didcomm.oob.getById(invitation.id)).state).toBe(DidCommOutOfBandState.AwaitResponse)
-        expect(reused).not.toHaveBeenCalled()
-
-        const [faberPingReplay] = setupEventReplaySubjects(
-          [faberAgent],
-          [DidCommTrustPingEventTypes.DidCommTrustPingReceivedEvent]
-        )
-        const ping = await aliceAgent.didcomm.connections.sendPing(connectionRecord.id, {})
-        const pingReceived = await waitForTrustPingReceivedEventSubject(faberPingReplay, { threadId: ping.threadId })
-        expect(pingReceived.thread?.parentThreadId).toBe(invitation.outOfBandInvitation.id)
-
-        const faberConnections = await faberAgent.didcomm.connections.getAll()
-        expect(faberConnections).toHaveLength(1)
-        if (original) expect(faberConnections[0].id).toBe(original.faberConnectionId)
-        expect((await faberAgent.didcomm.oob.getById(invitation.id)).state).toBe(DidCommOutOfBandState.Done)
-        expect(reused).toHaveBeenCalledTimes(1)
-        expect(reused.mock.calls[0][0].payload).toMatchObject({
-          reuseThreadId: ping.id,
-          outOfBandRecord: { id: invitation.id },
-          connectionRecord: { id: faberConnections[0].id },
-        })
-      } finally {
-        faberAgent.events.off(DidCommOutOfBandEventTypes.HandshakeReused, reused)
+        await aliceAgent.didcomm.basicMessages.sendMessage(connectionRecord.id, `before it ${first}`)
+        await waitForBasicMessageSubject(faberMessageReplay, { content: `before it ${first}` })
       }
+
+      const firstInvitation = await faberAgent.didcomm.oob.createInvitation({ didCommVersion: 'v2', ourDid: publicDid })
+      const secondInvitation = await faberAgent.didcomm.oob.createInvitation({
+        didCommVersion: 'v2',
+        ourDid: publicDid,
+      })
+      const { connectionRecord: firstConnection } = await aliceAgent.didcomm.oob.receiveInvitation(
+        firstInvitation.outOfBandInvitation,
+        { label: 'alice', reuseConnection: firstReuses }
+      )
+      const { connectionRecord: secondConnection } = await aliceAgent.didcomm.oob.receiveInvitation(
+        secondInvitation.outOfBandInvitation,
+        { label: 'alice', reuseConnection: true }
+      )
+      if (!firstConnection || !secondConnection) throw new Error('Expected a connection')
+      expect(secondConnection.id).toBe(firstConnection.id)
+
+      await aliceAgent.didcomm.basicMessages.sendMessage(secondConnection.id, `after it ${first}`)
+      await waitForBasicMessageSubject(faberMessageReplay, { content: `after it ${first}` })
+
+      await vi.waitFor(
+        async () => {
+          expect((await faberAgent.didcomm.oob.getById(firstInvitation.id)).state).toBe(DidCommOutOfBandState.Done)
+          expect((await faberAgent.didcomm.oob.getById(secondInvitation.id)).state).toBe(DidCommOutOfBandState.Done)
+        },
+        { timeout: 10000 }
+      )
+      expect(await faberAgent.didcomm.connections.getAll()).toHaveLength(1)
     }
   )
+
+  test('v2 invitation with reuseConnection: the next message carries the id when the trust ping is not sent', async () => {
+    const reused = vi.fn()
+    faberAgent.events.on(DidCommOutOfBandEventTypes.HandshakeReused, reused)
+    try {
+      const publicDid = await createInMemoryDid(faberAgent, 'rxjs:faber', { withKeyAgreement: true })
+      const firstInvitation = await faberAgent.didcomm.oob.createInvitation({ didCommVersion: 'v2', ourDid: publicDid })
+      const { connectionRecord: existingConnection } = await aliceAgent.didcomm.oob.receiveInvitation(
+        firstInvitation.outOfBandInvitation,
+        { label: 'alice' }
+      )
+      if (!existingConnection) throw new Error('Expected a connection')
+      await aliceAgent.didcomm.basicMessages.sendMessage(existingConnection.id, 'before the failed ping')
+      await waitForBasicMessageSubject(faberMessageReplay, { content: 'before the failed ping' })
+      const [faberConnection] = await faberAgent.didcomm.connections.getAll()
+
+      const invitation = await faberAgent.didcomm.oob.createInvitation({ didCommVersion: 'v2', ourDid: publicDid })
+      const sendMessage = vi
+        .spyOn(aliceAgent.dependencyManager.resolve(DidCommMessageSender), 'sendMessage')
+        .mockRejectedValueOnce(new Error('unreachable'))
+      const { connectionRecord } = await aliceAgent.didcomm.oob.receiveInvitation(invitation.outOfBandInvitation, {
+        label: 'alice',
+        reuseConnection: true,
+      })
+      expect(sendMessage).toHaveBeenCalledTimes(1)
+      sendMessage.mockRestore()
+      expect(connectionRecord?.id).toBe(existingConnection.id)
+
+      const [faberPingReplay] = setupEventReplaySubjects(
+        [faberAgent],
+        [DidCommTrustPingEventTypes.DidCommTrustPingReceivedEvent]
+      )
+      const ping = await aliceAgent.didcomm.connections.sendPing(existingConnection.id, {})
+      const pingReceived = await waitForTrustPingReceivedEventSubject(faberPingReplay, { threadId: ping.threadId })
+      expect(pingReceived.thread?.parentThreadId).toBe(invitation.outOfBandInvitation.id)
+
+      expect((await faberAgent.didcomm.oob.getById(invitation.id)).state).toBe(DidCommOutOfBandState.Done)
+      expect(reused).toHaveBeenCalledTimes(1)
+      expect(reused.mock.calls[0][0].payload).toMatchObject({
+        reuseThreadId: ping.id,
+        outOfBandRecord: { id: invitation.id },
+        connectionRecord: { id: faberConnection.id },
+      })
+    } finally {
+      faberAgent.events.off(DidCommOutOfBandEventTypes.HandshakeReused, reused)
+    }
+  })
 
   test('v2 invitation with reuseConnection: a connection the inviter hung up is not reused', async () => {
     const publicDid = await createInMemoryDid(faberAgent, 'rxjs:faber', { withKeyAgreement: true })
