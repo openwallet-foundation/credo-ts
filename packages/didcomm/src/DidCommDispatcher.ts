@@ -69,6 +69,23 @@ export class DidCommDispatcher {
     await next()
   }
 
+  /**
+   * Throw when the message type does not support the DIDComm version of its connection or of the envelope it arrived in.
+   */
+  private assertSupportedDidCommVersion({ message, connection, didcommVersion }: DidCommInboundMessageContext): void {
+    const supported = message.supportedDidCommVersions
+    if (!supported || supported.length === 0) return
+
+    const versions = [connection ? (connection.didcommVersion ?? 'v1') : undefined, didcommVersion]
+    const unsupportedVersion = versions.find((version) => version !== undefined && !supported.includes(version))
+    if (unsupportedVersion) {
+      throw new DidCommProblemReportError(
+        `Error handling message ${message.id} with type ${message.type}. The message type is not supported over DIDComm ${unsupportedVersion}`,
+        { problemCode: DidCommProblemReportReason.MessageParseFailure }
+      )
+    }
+  }
+
   public async dispatch(messageContext: DidCommInboundMessageContext): Promise<void> {
     const { agentContext, connection, senderKey, recipientKey, message, encryptedMessage } = messageContext
 
@@ -90,6 +107,8 @@ export class DidCommDispatcher {
     let handled = false
 
     try {
+      this.assertSupportedDidCommVersion(messageContext)
+
       const messageHandlerMiddlewares =
         agentContext.dependencyManager.resolve(DidCommMessageHandlerRegistry).messageHandlerMiddlewares
       const middlewares = [

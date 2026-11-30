@@ -15,6 +15,7 @@ import { getOutboundDidCommMessageContext } from '../getDidCommOutboundMessageCo
 import { DidCommProblemReportMessage, DidCommProblemReportV2Message } from '../messages'
 import { DidCommInboundMessageContext, DidCommProblemReportReason } from '../models'
 import type { DidCommConnectionRecord } from '../modules/connections'
+import type { DidCommVersion } from '../util/didcommVersion'
 import { parseMessageType } from '../util/messageType'
 
 vi.mock('../DidCommMessageSender')
@@ -30,6 +31,14 @@ class CustomProtocolMessage extends DidCommMessage {
       this.id = options.id ?? this.generateId()
     }
   }
+}
+
+class V1OnlyMessage extends CustomProtocolMessage {
+  public readonly supportedDidCommVersions: DidCommVersion[] = ['v1']
+}
+
+class V2OnlyMessage extends CustomProtocolMessage {
+  public readonly supportedDidCommVersions: DidCommVersion[] = ['v2']
 }
 
 class CustomProtocolProblemReportMessage extends DidCommProblemReportMessage {
@@ -246,6 +255,71 @@ describe('DidCommDispatcher', () => {
 
         expect(problemReport).toBe(error.problemReport)
         expect(problemReport.thread?.threadId).toBe('thread-1')
+      })
+    })
+
+    describe('a message type that supports one DIDComm version', () => {
+      const dispatchMessage = (
+        message: DidCommMessage,
+        context: { connection?: DidCommConnectionRecord; didcommVersion?: DidCommVersion }
+      ) => {
+        const messageSenderMock = new MessageSenderMock()
+        const messageHandlerRegistry = new DidCommMessageHandlerRegistry()
+        const handle = vi.fn()
+        messageHandlerRegistry.registerMessageHandler({ supportedMessages: [CustomProtocolMessage], handle })
+        const dispatcher = new DidCommDispatcher(
+          messageSenderMock,
+          eventEmitter,
+          messageHandlerRegistry,
+          agentConfig.logger
+        )
+        const dispatched = dispatcher.dispatch(new DidCommInboundMessageContext(message, { agentContext, ...context }))
+        return { dispatched, handle, sendMessage: vi.mocked(messageSenderMock.sendMessage) }
+      }
+
+      it.each([
+        ['a v1 message on a v1 connection', V1OnlyMessage, 'v1', 'v1'],
+        ['a v2 message on a v2 connection', V2OnlyMessage, 'v2', 'v2'],
+        ['a v1 message without an envelope on a v1 connection', V1OnlyMessage, 'v1', undefined],
+        ['a v1 message without a connection', V1OnlyMessage, undefined, 'v1'],
+      ] as const)('handles %s', async (_, Message, connectionVersion, didcommVersion) => {
+        const connection = connectionVersion && getMockConnection({ didcommVersion: connectionVersion })
+        const { dispatched, handle } = dispatchMessage(new Message({}), { connection, didcommVersion })
+
+        await dispatched
+        expect(handle).toHaveBeenCalledTimes(1)
+      })
+
+      it.each([
+        ['a v1 message on a v2 connection', V1OnlyMessage, 'v2', 'v2'],
+        ['a v1 message without an envelope on a v2 connection', V1OnlyMessage, 'v2', undefined],
+        ['a v1 message in a v2 envelope on a v1 connection', V1OnlyMessage, 'v1', 'v2'],
+        ['a v2 message on a v1 connection', V2OnlyMessage, 'v1', 'v1'],
+        ['a v2 message in a v1 envelope on a v2 connection', V2OnlyMessage, 'v2', 'v1'],
+      ] as const)(
+        'answers %s with a problem report and does not handle it',
+        async (_, Message, connectionVersion, didcommVersion) => {
+          const connection = getMockConnection({ didcommVersion: connectionVersion })
+          const { dispatched, handle, sendMessage } = dispatchMessage(new Message({}), { connection, didcommVersion })
+
+          await dispatched
+          expect(handle).not.toHaveBeenCalled()
+          expect(sendMessage).toHaveBeenCalledTimes(1)
+          expect(sendMessage.mock.calls[0][0].message).toBeInstanceOf(
+            connectionVersion === 'v2' ? DidCommProblemReportV2Message : DidCommProblemReportMessage
+          )
+        }
+      )
+
+      it.each([
+        ['a v1 message in a v2 envelope', V1OnlyMessage, 'v2'],
+        ['a v2 message in a v1 envelope', V2OnlyMessage, 'v1'],
+      ] as const)('rejects %s without a connection', async (_, Message, didcommVersion) => {
+        const { dispatched, handle, sendMessage } = dispatchMessage(new Message({}), { didcommVersion })
+
+        await expect(dispatched).rejects.toThrow(`The message type is not supported over DIDComm ${didcommVersion}`)
+        expect(handle).not.toHaveBeenCalled()
+        expect(sendMessage).not.toHaveBeenCalled()
       })
     })
 

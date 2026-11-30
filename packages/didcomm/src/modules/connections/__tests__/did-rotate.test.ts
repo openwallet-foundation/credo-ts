@@ -956,9 +956,11 @@ describe('DIDComm V2 Ending a Relationship E2E tests', () => {
       expect(unpacked.plaintextMessage.from).toEqual(aliceDid)
       expect(unpacked.authenticatedSenderDid).toBeUndefined()
 
+      const dispatch = vi.spyOn(bobAgent.dependencyManager.resolve(DidCommDispatcher), 'dispatch')
       await expect(bobAgent.dependencyManager.resolve(DidCommMessageReceiver).receiveMessage(message)).rejects.toThrow(
-        /connection/i
+        /is not supported over DIDComm v2/
       )
+      expect(dispatch.mock.calls[0][0].connection).toBeUndefined()
 
       // biome-ignore lint/style/noNonNullAssertion: no explanation
       const bobAfter = await bobAgent.didcomm.connections.getById(bobAliceConnection!.id)
