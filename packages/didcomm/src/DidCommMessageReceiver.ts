@@ -179,10 +179,36 @@ export class DidCommMessageReceiver {
         )
       }
     } else {
-      const to = Array.isArray(plaintextMessage.to) ? (plaintextMessage.to as string[]) : undefined
+      const to = Array.isArray(plaintextMessage.to)
+        ? plaintextMessage.to.filter((did): did is string => typeof did === 'string')
+        : []
       const found = await this.findConnectionByDids(agentContext, signerDid, to)
+
+      // DIDComm v2.1 DID Rotation: messages sent before a rotation that arrive after it MUST be ignored
+      if (found && this.isSupersededTheirDid(found, signerDid)) {
+        this.logger.debug('Ignoring v2 signed message from a superseded peer DID', {
+          connectionId: found.id,
+          senderDid: signerDid,
+        })
+        return
+      }
+
+      // Nothing but `to` ties a signature to a recipient, so a message signed for someone else gets no connection:
+      // https://identity.foundation/didcomm-messaging/spec/v2.1/#didcomm-signed-messages
+      const isSignedForUs = [found?.did, ...(found?.previousDids ?? [])].some(
+        (ourDid) => ourDid !== undefined && to.some((did) => areEquivalentDidPeer4Forms(did, ourDid))
+      )
+      const signerIsPeer = found?.theirDid !== undefined && areEquivalentDidPeer4Forms(found.theirDid, signerDid)
       // As for encrypted messages, only a ready connection reaches the handlers
-      connection = found?.isReady ? found : undefined
+      connection = found?.isReady && signerIsPeer && isSignedForUs ? found : undefined
+      if (found && !connection) {
+        this.logger.debug('Processing v2 signed message without its connection', {
+          connectionId: found.id,
+          senderDid: signerDid,
+          signerIsPeer,
+          isSignedForUs,
+        })
+      }
     }
 
     const message = await this.transformAndValidate(agentContext, plaintextMessage, connection)

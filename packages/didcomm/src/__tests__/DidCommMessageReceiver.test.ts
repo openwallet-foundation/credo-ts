@@ -1,15 +1,43 @@
 import { JsonEncoder, utils } from '@credo-ts/core'
 import { Agent } from '../../../core/src/agent/Agent'
-import { getAgentOptions, getMockConnection } from '../../../core/tests/helpers'
+import { type EventReplaySubject, setupEventReplaySubjects } from '../../../core/tests'
+import {
+  getAgentOptions,
+  getMockConnection,
+  makeConnection,
+  waitForDidRotateSubject,
+} from '../../../core/tests/helpers'
 import { setupSubjectTransports } from '../../../core/tests/transport'
 import { DidCommDispatcher } from '../DidCommDispatcher'
 import { DidCommMessageReceiver } from '../DidCommMessageReceiver'
 import { DidCommMessageSender } from '../DidCommMessageSender'
 import { DidCommProblemReportV2Message } from '../messages'
-import { DidCommTrustPingMessage } from '../modules/connections/messages'
+import { DidCommConnectionEventTypes } from '../modules/connections/DidCommConnectionEvents'
+import { DidCommDidRotateMessage, DidCommHangupMessage, DidCommTrustPingMessage } from '../modules/connections/messages'
+import { DidCommDidExchangeState } from '../modules/connections/models'
+import type { DidCommConnectionRecord } from '../modules/connections/repository'
 import { toAbsoluteDidUrl } from '../modules/connections/services/helpers'
 import { isDidCommV2EncryptedMessage, isDidCommV2SignedMessage } from '../util/didcommVersion'
-import { DidCommV2EnvelopeService } from '../v2'
+import { DidCommV2EnvelopeService, type DidCommV2PlaintextMessage } from '../v2'
+
+const signAs = async (
+  agent: Agent,
+  signerDid: string,
+  message: Pick<DidCommV2PlaintextMessage, 'type' | 'to' | 'body'>
+) => {
+  const { didDocument, keys } = await agent.dids.resolveCreatedDidDocumentWithKeys(signerDid)
+  const [authentication] = didDocument.findVerificationMethodsByPurpose(['authentication'])
+  const signingKeyId = keys?.find((key) => authentication.id.endsWith(key.didDocumentRelativeKeyId))?.kmsKeyId
+  if (!signingKeyId) throw new Error(`No authentication key in ${signerDid}`)
+
+  return agent.dependencyManager
+    .resolve(DidCommV2EnvelopeService)
+    .signPlaintext(
+      agent.context,
+      { id: utils.uuid(), from: signerDid, ...message },
+      { key: { keyId: signingKeyId }, kid: toAbsoluteDidUrl(didDocument.id, authentication.id), alg: 'EdDSA' }
+    )
+}
 
 describe('DidCommMessageReceiver', () => {
   describe('v2 message handling', () => {
@@ -96,21 +124,10 @@ describe('DidCommMessageReceiver', () => {
       const createSignedPing = async () => {
         const { outOfBandInvitation } = await agent.didcomm.oob.createInvitation({ didCommVersion: 'v2' })
         const signerDid = outOfBandInvitation.v2Invitation?.from as string
-        const { didDocument, keys } = await agent.dids.resolveCreatedDidDocumentWithKeys(signerDid)
-        const [authentication] = didDocument.findVerificationMethodsByPurpose(['authentication'])
-        const signingKeyId = keys?.find((key) => authentication.id.endsWith(key.didDocumentRelativeKeyId))?.kmsKeyId
-        if (!signingKeyId) throw new Error(`No authentication key in ${signerDid}`)
-
-        const signed = await agent.dependencyManager.resolve(DidCommV2EnvelopeService).signPlaintext(
-          agent.context,
-          {
-            id: utils.uuid(),
-            type: DidCommTrustPingMessage.type.messageTypeUri,
-            from: signerDid,
-            body: { response_requested: false },
-          },
-          { key: { keyId: signingKeyId }, kid: toAbsoluteDidUrl(didDocument.id, authentication.id), alg: 'EdDSA' }
-        )
+        const signed = await signAs(agent, signerDid, {
+          type: DidCommTrustPingMessage.type.messageTypeUri,
+          body: { response_requested: false },
+        })
         return { signed, signerDid }
       }
 
@@ -149,6 +166,106 @@ describe('DidCommMessageReceiver', () => {
         const [messageContext] = dispatch.mock.calls[0]
         expect(messageContext.connection).toBe(connection)
         expect(messageContext.senderDid).toBe(signerDid)
+      })
+    })
+
+    describe('signed messages from the peer of a v2 connection', () => {
+      let aliceAgent: Agent
+      let bobAgent: Agent
+      let aliceBobConnection: DidCommConnectionRecord
+      let bobAliceConnection: DidCommConnectionRecord
+      let bobReplay: EventReplaySubject
+
+      const agentOptions = (name: string) =>
+        getAgentOptions(
+          `ReceiverSignedPeer ${name}`,
+          { didcommVersions: ['v1', 'v2'], endpoints: [`rxjs:signed-peer-${name}`] },
+          undefined,
+          undefined,
+          { requireDidcomm: true }
+        )
+
+      beforeEach(async () => {
+        aliceAgent = new Agent(agentOptions('alice'))
+        bobAgent = new Agent(agentOptions('bob'))
+        setupSubjectTransports([aliceAgent, bobAgent])
+        await aliceAgent.initialize()
+        await bobAgent.initialize()
+        ;[bobReplay] = setupEventReplaySubjects([bobAgent], [DidCommConnectionEventTypes.DidCommConnectionDidRotated])
+        ;[aliceBobConnection, bobAliceConnection] = await makeConnection(aliceAgent, bobAgent, { didCommVersion: 'v2' })
+      })
+
+      afterEach(async () => {
+        vi.restoreAllMocks()
+        await aliceAgent.shutdown()
+        await bobAgent.shutdown()
+      })
+
+      const ping = { type: DidCommTrustPingMessage.type.messageTypeUri, body: { response_requested: false } }
+      const receive = (signed: unknown) =>
+        bobAgent.dependencyManager.resolve(DidCommMessageReceiver).receiveMessage(signed)
+
+      it('goes with the connection when `to` names our DID', async () => {
+        const signed = await signAs(aliceAgent, aliceBobConnection.did as string, {
+          ...ping,
+          to: [bobAliceConnection.did as string],
+        })
+        const dispatch = vi.spyOn(bobAgent.dependencyManager.resolve(DidCommDispatcher), 'dispatch').mockResolvedValue()
+
+        await receive(signed)
+
+        const [messageContext] = dispatch.mock.calls[0]
+        expect(messageContext.connection?.id).toBe(bobAliceConnection.id)
+        expect(messageContext.senderDid).toBe(aliceBobConnection.did)
+      })
+
+      it.each([
+        { name: 'has no `to`', to: undefined },
+        { name: 'has a `to` that names someone else', to: ['did:example:someone-else'] },
+      ])('goes without the connection when it $name', async ({ to }) => {
+        const signed = await signAs(aliceAgent, aliceBobConnection.did as string, { ...ping, to })
+        const dispatch = vi.spyOn(bobAgent.dependencyManager.resolve(DidCommDispatcher), 'dispatch').mockResolvedValue()
+
+        await receive(signed)
+
+        const [messageContext] = dispatch.mock.calls[0]
+        expect(messageContext.connection).toBeUndefined()
+      })
+
+      it('is ignored when the signer is a DID the peer rotated away from', async () => {
+        const oldAliceDid = aliceBobConnection.did as string
+        const { newDid } = await aliceAgent.didcomm.connections.rotate({ connectionId: aliceBobConnection.id })
+        await waitForDidRotateSubject(bobReplay, {})
+
+        const { outOfBandInvitation } = await aliceAgent.didcomm.oob.createInvitation({ didCommVersion: 'v2' })
+        const signed = await signAs(aliceAgent, oldAliceDid, {
+          type: DidCommDidRotateMessage.type.messageTypeUri,
+          to: [bobAliceConnection.did as string],
+          body: { to_did: outOfBandInvitation.v2Invitation?.from },
+        })
+        const dispatch = vi.spyOn(bobAgent.dependencyManager.resolve(DidCommDispatcher), 'dispatch')
+
+        await receive(signed)
+
+        expect((await bobAgent.didcomm.connections.getById(bobAliceConnection.id)).theirDid).toBe(newDid)
+        expect(dispatch).not.toHaveBeenCalled()
+      })
+
+      it.each([
+        { name: 'rotate', type: DidCommDidRotateMessage.type.messageTypeUri, body: { to_did: 'did:example:new' } },
+        { name: 'hangup', type: DidCommHangupMessage.type.messageTypeUri, body: {} },
+      ])('does not process a did-rotate 1.0 $name', async ({ type, body }) => {
+        const signed = await signAs(aliceAgent, aliceBobConnection.did as string, {
+          type,
+          to: [bobAliceConnection.did as string],
+          body,
+        })
+
+        await receive(signed)
+
+        const connection = await bobAgent.didcomm.connections.getById(bobAliceConnection.id)
+        expect(connection.theirDid).toBe(aliceBobConnection.did)
+        expect(connection.state).toBe(DidCommDidExchangeState.Completed)
       })
     })
 
