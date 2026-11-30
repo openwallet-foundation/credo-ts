@@ -391,6 +391,49 @@ pUGCFdfNLQIgHGSa5u5ZqUtCrnMiaEageO71rjzBlov0YUH4+6ELioY=
     clearNock()
   })
 
+  it('token endpoint rejects a pre-authorized code of another issuer', async () => {
+    const issuerTenant = await issuer.agent.modules.tenants.getTenantAgent({ tenantId: issuer1.tenantId })
+
+    const [offerIssuer, otherIssuer] = await Promise.all(
+      ['8bc91672-6a32-466c-96ec-6efca8760068', '2f1b7a3e-5c0d-4f1a-9b55-0d7f6f0a9c11'].map((issuerId) =>
+        issuerTenant.modules.openid4vc.issuer.createIssuer({
+          issuerId,
+          credentialConfigurationsSupported: {
+            universityDegree: universityDegreeCredentialConfigurationSupportedJwkOnly,
+          },
+        })
+      )
+    )
+
+    const { issuanceSession } = await issuerTenant.modules.openid4vc.issuer.createCredentialOffer({
+      issuerId: offerIssuer.issuerId,
+      credentialConfigurationIds: ['universityDegree'],
+      preAuthorizedCodeFlowConfig: {},
+      version: 'v1.draft15',
+    })
+
+    const requestAccessToken = (issuerId: string) =>
+      fetch(`${issuanceBaseUrl}/${issuerId}/token`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          grant_type: preAuthorizedCodeGrantIdentifier,
+          'pre-authorized_code': issuanceSession.preAuthorizedCode as string,
+        }).toString(),
+      })
+
+    const otherIssuerResponse = await requestAccessToken(otherIssuer.issuerId)
+    expect(otherIssuerResponse.status).toBe(400)
+    expect(await otherIssuerResponse.json()).toMatchObject({ error: 'invalid_grant' })
+    expect((await issuerTenant.modules.openid4vc.issuer.getIssuanceSessionById(issuanceSession.id)).state).toBe(
+      OpenId4VcIssuanceSessionState.OfferCreated
+    )
+
+    expect((await requestAccessToken(offerIssuer.issuerId)).status).toBe(200)
+
+    await issuerTenant.endSession()
+  })
+
   it('e2e flow with tenants, issuer endpoints requesting a mdoc', async () => {
     const issuerTenant1 = await issuer.agent.modules.tenants.getTenantAgent({ tenantId: issuer1.tenantId })
 
