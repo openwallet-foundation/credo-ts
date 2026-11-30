@@ -559,6 +559,9 @@ importers:
         specifier: workspace:*
         version: link:../drizzle-storage
     devDependencies:
+      '@credo-ts/tenants':
+        specifier: workspace:*
+        version: link:../tenants
       '@openwallet-foundation/askar-shared':
         specifier: catalog:dev
         version: 0.7.1

@@ -34,9 +34,16 @@
     "@credo-ts/core": "workspace:*"
   },
   "peerDependencies": {
+    "@credo-ts/tenants": "workspace:*",
     "@openwallet-foundation/askar-shared": "catalog:"
   },
+  "peerDependenciesMeta": {
+    "@credo-ts/tenants": {
+      "optional": true
+    }
+  },
   "devDependencies": {
+    "@credo-ts/tenants": "workspace:*",
     "typescript": "catalog:",
     "@openwallet-foundation/askar-shared": "catalog:dev"
   }
