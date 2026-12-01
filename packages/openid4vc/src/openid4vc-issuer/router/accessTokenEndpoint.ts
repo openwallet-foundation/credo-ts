@@ -9,7 +9,7 @@ import {
   refreshTokenGrantIdentifier,
 } from '@openid4vc/oauth2'
 import type { NextFunction, Response, Router } from 'express'
-import { getOfferedCredentials } from '../../shared'
+import { getCredentialConfigurationsSupportedForScopes, getOfferedCredentials } from '../../shared'
 import {
   getRequestContext,
   sendJsonResponse,
@@ -341,16 +341,30 @@ export function handleTokenRequest(config: OpenId4VcIssuerModuleConfig) {
           issuanceSession.credentialOfferPayload.credential_configuration_ids,
           issuerMetadata.credentialIssuer.credential_configurations_supported
         )
+        const authorizedCredentialConfigurations =
+          grant.grantType === preAuthorizedCodeGrantIdentifier
+            ? offeredCredentialConfigurations
+            : issuanceSession.credentialAuthorizationDetails
+              ? getOfferedCredentials(
+                  issuanceSession.credentialAuthorizationDetails.map((detail) => detail.credentialConfigurationId),
+                  offeredCredentialConfigurations
+                )
+              : getCredentialConfigurationsSupportedForScopes(
+                  offeredCredentialConfigurations,
+                  issuanceSession.authorization?.scopes ?? []
+                )
         const requestedCredentialConfigurations = getCredentialConfigurationsForAuthorizationDetails(
           requestedAuthorizationDetails,
-          offeredCredentialConfigurations
+          authorizedCredentialConfigurations
         )
-        issuanceSession.credentialAuthorizationDetails = Object.keys(requestedCredentialConfigurations).map(
-          (credentialConfigurationId) => ({
-            credentialConfigurationId,
-            credentialIdentifier: utils.uuid(),
-          })
-        )
+        if (!issuanceSession.credentialAuthorizationDetails) {
+          issuanceSession.credentialAuthorizationDetails = Object.keys(requestedCredentialConfigurations).map(
+            (credentialConfigurationId) => ({
+              credentialConfigurationId,
+              credentialIdentifier: utils.uuid(),
+            })
+          )
+        }
       }
 
       // Do not update the session state if the grant type is refresh token. This

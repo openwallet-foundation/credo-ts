@@ -78,6 +78,13 @@
       "when": 1794767957935,
       "tag": "0010_kms_key_references",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "6",
+      "when": 1796136185685,
+      "tag": "0011_add_credential_authorization_details",
+      "breakpoints": true
     }
   ]
 }

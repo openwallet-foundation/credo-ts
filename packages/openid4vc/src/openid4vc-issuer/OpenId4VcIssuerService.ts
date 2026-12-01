@@ -836,9 +836,7 @@ export class OpenId4VcIssuerService {
       credentialResponseJwt = immediateResult.credentialResponseJwt
 
       issuanceSession.issuedCredentials.push(credentialConfigurationId)
-      const totalCredentialConfigurations =
-        issuanceSession.credentialAuthorizationDetails?.length ??
-        issuanceSession.credentialOfferPayload.credential_configuration_ids.length
+      const totalCredentialConfigurations = this.getAuthorizedCredentialConfigurationCount(issuanceSession)
       const newState =
         issuanceSession.issuedCredentials.length >= totalCredentialConfigurations
           ? OpenId4VcIssuanceSessionState.Completed
@@ -980,8 +978,7 @@ export class OpenId4VcIssuerService {
 
       // Determine new state
       const newState =
-        issuanceSession.issuedCredentials.length >=
-        issuanceSession.credentialOfferPayload.credential_configuration_ids.length
+        issuanceSession.issuedCredentials.length >= this.getAuthorizedCredentialConfigurationCount(issuanceSession)
           ? OpenId4VcIssuanceSessionState.Completed
           : OpenId4VcIssuanceSessionState.CredentialsPartiallyIssued
 
@@ -2291,6 +2288,13 @@ export class OpenId4VcIssuerService {
     }
 
     return requestedScopes.flatMap((scope) => scopesMapping[scope])
+  }
+
+  private getAuthorizedCredentialConfigurationCount(issuanceSession: OpenId4VcIssuanceSessionRecord) {
+    return (
+      issuanceSession.credentialAuthorizationDetails?.length ??
+      issuanceSession.credentialOfferPayload.credential_configuration_ids.length
+    )
   }
 
   private getCredentialConfigurationsForRequest(options: {

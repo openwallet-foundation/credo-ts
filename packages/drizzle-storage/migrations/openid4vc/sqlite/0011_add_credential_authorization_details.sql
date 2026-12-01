@@ -1,0 +1,1 @@
+ALTER TABLE `OpenId4VcIssuanceSession` ADD `credential_authorization_details` text;

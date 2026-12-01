@@ -1,0 +1,1 @@
+ALTER TABLE "OpenId4VcIssuanceSession" ADD COLUMN "credential_authorization_details" jsonb;
