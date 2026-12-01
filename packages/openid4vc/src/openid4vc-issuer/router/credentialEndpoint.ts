@@ -349,6 +349,8 @@ export function configureCredentialEndpoint(router: Router, config: OpenId4VcIss
       const canRetry =
         isExistingSession &&
         (errorCode === Oauth2ErrorCodes.InvalidNonce ||
+          errorCode === Oauth2ErrorCodes.UnknownCredentialIdentifier ||
+          errorCode === Oauth2ErrorCodes.InvalidCredentialRequest ||
           (errorCode === Oauth2ErrorCodes.InvalidProof &&
             getOpenId4VciVersion(issuanceSession, parsedCredentialRequest) === 'v1.draft11-14'))
 
