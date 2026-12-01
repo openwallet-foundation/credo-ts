@@ -558,10 +558,10 @@ importers:
       '@credo-ts/drizzle-storage':
         specifier: workspace:*
         version: link:../drizzle-storage
+    devDependencies:
       '@credo-ts/tenants':
         specifier: workspace:*
         version: link:../tenants
-    devDependencies:
       '@openwallet-foundation/askar-shared':
         specifier: catalog:dev
         version: 0.7.1
@@ -750,21 +750,9 @@ importers:
 
   packages/drizzle-storage:
     dependencies:
-      '@credo-ts/anoncreds':
-        specifier: workspace:*
-        version: link:../anoncreds
       '@credo-ts/core':
         specifier: workspace:*
         version: link:../core
-      '@credo-ts/didcomm':
-        specifier: workspace:*
-        version: link:../didcomm
-      '@credo-ts/openid4vc':
-        specifier: workspace:*
-        version: link:../openid4vc
-      '@credo-ts/tenants':
-        specifier: workspace:*
-        version: link:../tenants
       class-transformer:
         specifier: 'catalog:'
         version: 0.5.1
@@ -784,6 +772,18 @@ importers:
         specifier: 'catalog:'
         version: 4.6.7
     devDependencies:
+      '@credo-ts/anoncreds':
+        specifier: workspace:*
+        version: link:../anoncreds
+      '@credo-ts/didcomm':
+        specifier: workspace:*
+        version: link:../didcomm
+      '@credo-ts/openid4vc':
+        specifier: workspace:*
+        version: link:../openid4vc
+      '@credo-ts/tenants':
+        specifier: workspace:*
+        version: link:../tenants
       '@libsql/client':
         specifier: ^0.18.0
         version: 0.18.0
