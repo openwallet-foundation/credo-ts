@@ -19,7 +19,7 @@ import {
   getAdapterForeignKeys,
   sortAdaptersByForeignKeys,
 } from '@credo-ts/drizzle-storage'
-import { TenantsModule } from '@credo-ts/tenants'
+import type { TenantsModule } from '@credo-ts/tenants'
 import {
   type Askar,
   EntryList,

@@ -77,7 +77,7 @@ export interface DidCommEnvelope<Version extends DidCommVersion = DidCommVersion
 
   /**
    * Open an encrypted envelope. The returned plaintext is always in v1 shape, so message handlers
-   * and the dispatcher stay free of version logic.
+   * and the dispatcher handle one shape.
    */
   unpack(agentContext: AgentContext, encryptedMessage: DidCommEncryptedMessage): Promise<DecryptedDidCommEnvelope>
 
