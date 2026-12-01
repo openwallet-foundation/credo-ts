@@ -20,8 +20,6 @@ export class DidCommTrustPingMessageHandler implements DidCommMessageHandler {
       throw new CredoError(`Connection for verkey ${recipientKey?.fingerprint} not found!`)
     }
 
-    this.trustPingService.assertSupportedDidCommVersion(messageContext, connection)
-
     // TODO: This is better addressed in a middleware of some kind because
     // any message can transition the state to complete, not just an ack or trust ping
     if (connection.state === DidCommDidExchangeState.ResponseSent) {

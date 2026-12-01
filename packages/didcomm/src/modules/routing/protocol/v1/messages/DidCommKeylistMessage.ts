@@ -2,6 +2,7 @@ import { Type } from 'class-transformer'
 import { IsArray, ValidateNested } from 'class-validator'
 
 import { DidCommMessage } from '../../../../../DidCommMessage'
+import type { DidCommVersion } from '../../../../../util/didcommVersion'
 import { IsValidMessageType, parseMessageType } from '../../../../../util/messageType'
 
 export interface DidCommKeylistMessageOptions {
@@ -14,6 +15,8 @@ export interface DidCommKeylistMessageOptions {
  * @see https://github.com/hyperledger/aries-rfcs/blob/master/features/0211-route-coordination/README.md#keylist
  */
 export class DidCommKeylistMessage extends DidCommMessage {
+  public readonly supportedDidCommVersions: DidCommVersion[] = ['v1']
+
   public constructor(options: DidCommKeylistMessageOptions) {
     super()
 
