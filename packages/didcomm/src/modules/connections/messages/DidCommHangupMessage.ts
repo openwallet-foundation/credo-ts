@@ -1,4 +1,5 @@
 import { DidCommMessage } from '../../../DidCommMessage'
+import type { DidCommVersion } from '../../../util/didcommVersion'
 import { IsValidMessageType, parseMessageType } from '../../../util/messageType'
 
 export interface DidCommHangupMessageOptions {
@@ -12,6 +13,8 @@ export interface DidCommHangupMessageOptions {
  * @see https://github.com/hyperledger/aries-rfcs/tree/main/features/0794-did-rotate#hangup
  */
 export class DidCommHangupMessage extends DidCommMessage {
+  public readonly supportedDidCommVersions: DidCommVersion[] = ['v1']
+
   /**
    * Create new HangupMessage instance.
    * @param options

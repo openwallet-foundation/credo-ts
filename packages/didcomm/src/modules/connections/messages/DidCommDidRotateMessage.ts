@@ -2,6 +2,7 @@ import { Expose } from 'class-transformer'
 import { IsString } from 'class-validator'
 
 import { DidCommMessage } from '../../../DidCommMessage'
+import type { DidCommVersion } from '../../../util/didcommVersion'
 import { IsValidMessageType, parseMessageType } from '../../../util/messageType'
 
 export interface DidCommDidRotateMessageOptions {
@@ -15,6 +16,8 @@ export interface DidCommDidRotateMessageOptions {
  * @see https://github.com/hyperledger/aries-rfcs/tree/main/features/0794-did-rotate#rotate
  */
 export class DidCommDidRotateMessage extends DidCommMessage {
+  public readonly supportedDidCommVersions: DidCommVersion[] = ['v1']
+
   /**
    * Create new RotateMessage instance.
    * @param options

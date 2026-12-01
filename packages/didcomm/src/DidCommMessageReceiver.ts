@@ -191,6 +191,7 @@ export class DidCommMessageReceiver {
       senderDid: signerDid,
       agentContext,
       receivedAt,
+      didcommVersion: 'v2',
     })
     await this.dispatcher.dispatch(messageContext)
   }
@@ -303,6 +304,7 @@ export class DidCommMessageReceiver {
       agentContext,
       receivedAt,
       encryptedMessage,
+      didcommVersion: envelope.version,
     })
 
     // We want to save a session if there is a chance of returning outbound message via inbound transport.
