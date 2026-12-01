@@ -172,7 +172,9 @@ export class DidCommConnectionsApi {
   }
 
   /**
-   * Reuse a connection for a DIDComm v2 out-of-band invitation: the next message sent on it carries the invitation id as pthid.
+   * Reuse a connection for a DIDComm v2 out-of-band invitation: a trust ping with the invitation id as pthid tells the
+   * inviter. If the invitation has attached messages or the ping cannot be sent, the next message sent on the
+   * connection carries the id.
    */
   public async reuseForOutOfBandInvitation(
     outOfBandRecord: DidCommOutOfBandRecord,
@@ -181,6 +183,25 @@ export class DidCommConnectionsApi {
     const connectionRecord = await this.connectionService.getById(this.agentContext, connectionId)
     const metadata = this.getPendingOutOfBandParentThreadIdMetadata(outOfBandRecord)
     if (!metadata) return connectionRecord
+
+    // The answer to an attached message carries the id. Without one no message is sure to follow, so a trust ping does
+    if (!outOfBandRecord.outOfBandInvitation.getRequests()?.length) {
+      try {
+        const { message } = await this.connectionService.createTrustPing(this.agentContext, connectionRecord, {
+          responseRequested: false,
+        })
+        message.setThread({ parentThreadId: outOfBandRecord.outOfBandInvitation.id })
+        await this.messageSender.sendMessage(
+          new DidCommOutboundMessageContext(message, { agentContext: this.agentContext, connection: connectionRecord })
+        )
+        return connectionRecord
+      } catch (error) {
+        this.agentContext.config.logger.warn(
+          'Failed to send the trust ping that reuses a connection for an out-of-band invitation; the next message carries the invitation id',
+          { connectionId, error: error instanceof Error ? error.message : String(error) }
+        )
+      }
+    }
 
     for (const [key, value] of Object.entries(metadata)) connectionRecord.metadata.set(key, value)
     await this.connectionService.update(this.agentContext, connectionRecord)
