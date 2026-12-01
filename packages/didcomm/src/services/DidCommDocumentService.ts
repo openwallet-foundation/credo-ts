@@ -60,9 +60,7 @@ export class DidCommDocumentService {
     // The DIDComm v1 services first, in priority order, then the DIDComm v2 services
     const allDidCommServices = [...didDocument.didCommServices, ...didDocument.didCommV2Services]
 
-    const didCommServices = parseDid(did).fragment
-      ? allDidCommServices.filter((service) => toAbsoluteDidUrl(didDocument.id, service.id) === did)
-      : allDidCommServices
+    const didCommServices = filterServicesByDidUrl(did, allDidCommServices)
 
     if (parseDid(did).fragment && didCommServices.length === 0) {
       throw new CredoError(
@@ -187,12 +185,9 @@ export class DidCommDocumentService {
 
     const resolvedServices: ResolvedDidCommService[] = []
 
-    // If did specifies a particular service, filter by its id
     // The DIDComm v1 services first, in priority order, then the DIDComm v2 services
     const allDidCommServices = [...didDocument.didCommServices, ...didDocument.didCommV2Services]
-    const didCommServices = parseDid(did).fragment
-      ? allDidCommServices.filter((service) => toAbsoluteDidUrl(didDocument.id, service.id) === did)
-      : allDidCommServices
+    const didCommServices = filterServicesByDidUrl(did, allDidCommServices)
 
     // FIXME: we currently retrieve did documents for all didcomm services in the did document, and we don't have caching
     // yet so this will re-trigger ledger resolves for each one. Should we only resolve the first service, then the second service, etc...?
@@ -408,4 +403,17 @@ export class DidCommDocumentService {
     didDocument.findVerificationMethodByPublicKey(publicJwk)
     return { didDocument, keys: didRecord.keys }
   }
+}
+
+/**
+ * The services a DID URL with a fragment names, or all services when it has none.
+ *
+ * Relative service ids are resolved against the requested DID rather than the document id, because a short-form
+ * did:peer:4 resolves to a document whose id is the long form.
+ */
+function filterServicesByDidUrl<Service extends { id: string }>(did: string, services: Service[]): Service[] {
+  const parsedDid = parseDid(did)
+  if (!parsedDid.fragment) return services
+
+  return services.filter((service) => toAbsoluteDidUrl(parsedDid.did, service.id) === did)
 }

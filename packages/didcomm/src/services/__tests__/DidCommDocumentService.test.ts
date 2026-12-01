@@ -7,6 +7,8 @@ import {
   DidRepository,
   DidResolverService,
   didDocumentToNumAlgo2Did,
+  didDocumentToNumAlgo4Did,
+  didToNumAlgo4DidDocument,
   getEd25519VerificationKey2018,
   getX25519KeyAgreementKey2019,
   IndyAgentService,
@@ -801,6 +803,49 @@ describe('DidCommDocumentService', () => {
         'did:example:frag#v1'
       )
       expect(result.versions).toEqual(['v1'])
+    })
+  })
+
+  describe('short-form did:peer:4 DID URL', () => {
+    const placeholderDid = 'did:example:placeholder'
+    const keyAgreementKey: VerificationMethod = {
+      type: 'X25519KeyAgreementKey2019',
+      controller: placeholderDid,
+      id: '#key-1',
+      publicKeyBase58: 'S3AQEEKkGYrrszT9D55ozVVX2XixYp8uynqVm4okbud',
+    }
+    const createService = (id: string, uri: string) =>
+      new NewDidCommV2Service({ id, serviceEndpoint: new NewDidCommV2ServiceEndpoint({ uri }) })
+    // PeerDidResolver returns a short-form did:peer:4 as the document of its long form, with the long form as id
+    const { shortFormDid, longFormDid } = didDocumentToNumAlgo4Did(
+      new DidDocument({
+        id: placeholderDid,
+        verificationMethod: [keyAgreementKey],
+        keyAgreement: [keyAgreementKey.id],
+        service: [
+          createService('#service-0', 'https://first.example'),
+          createService('#service-1', 'https://second.example'),
+        ],
+      })
+    )
+
+    test('resolveServicesFromDid resolves the service the DID URL identifies', async () => {
+      mockFunction(didResolverService.resolveDidDocument).mockResolvedValue(didToNumAlgo4DidDocument(longFormDid))
+
+      const resolved = await didCommDocumentService.resolveServicesFromDid(agentContext, `${shortFormDid}#service-1`)
+
+      expect(resolved.map(({ serviceEndpoint }) => serviceEndpoint)).toEqual(['https://second.example'])
+    })
+
+    test('getSupportedDidCommVersionsFromDidDoc finds the service the DID URL identifies', async () => {
+      mockFunction(didResolverService.resolveDidDocument).mockResolvedValue(didToNumAlgo4DidDocument(longFormDid))
+
+      const result = await didCommDocumentService.getSupportedDidCommVersionsFromDidDoc(
+        agentContext,
+        `${shortFormDid}#service-1`
+      )
+
+      expect(result.versions).toEqual(['v2'])
     })
   })
 
