@@ -461,14 +461,14 @@ interface OpenId4VciGetDynamicIssuanceSessionOptionsBase {
   requestedScopes: string[]
 
   /**
-   * The credential configurations for which issuance has been requested based on the **scope**
-   * values. It doesn't mean the wallet will request all credentials to be issued.
-   */
-
-  /**
    * Authorization details requested by the wallet.
    */
   requestedAuthorizationDetails?: OpenId4VciAuthorizationDetail[]
+
+  /**
+   * The credential configurations for which issuance has been requested based on the **scope**
+   * values. It doesn't mean the wallet will request all credentials to be issued.
+   */
   requestedCredentialConfigurations: OpenId4VciCredentialConfigurationsSupportedWithFormats
 }
 

@@ -1,5 +1,9 @@
 import { Oauth2ServerErrorResponseError } from '@openid4vc/oauth2'
-import type { OpenId4VciCredentialConfigurationsSupported } from '../../shared'
+import {
+  type CredentialRequestFormatSpecific,
+  getCredentialConfigurationsMatchingRequestFormat,
+} from '@openid4vc/openid4vci'
+import type { OpenId4VciCredentialConfigurationsSupported, OpenId4VciMetadata } from '../../shared'
 import type { OpenId4VciAuthorizationDetail } from '../OpenId4VcIssuerServiceOptions'
 
 const invalidAuthorizationDetails = (description: string) =>
@@ -8,7 +12,10 @@ const invalidAuthorizationDetails = (description: string) =>
     error_description: description,
   })
 
-export function parseOpenIdCredentialAuthorizationDetails(value: unknown): OpenId4VciAuthorizationDetail[] | undefined {
+export function parseOpenIdCredentialAuthorizationDetails(
+  value: unknown,
+  issuerMetadata: OpenId4VciMetadata
+): OpenId4VciAuthorizationDetail[] | undefined {
   if (value === undefined) return undefined
 
   let authorizationDetails: unknown = value
@@ -25,27 +32,44 @@ export function parseOpenIdCredentialAuthorizationDetails(value: unknown): OpenI
   }
 
   const credentialConfigurationIds = new Set<string>()
-  return authorizationDetails.map((detail) => {
+  return authorizationDetails.flatMap((detail) => {
     if (
       typeof detail !== 'object' ||
       detail === null ||
-      (detail as Record<string, unknown>).type !== 'openid_credential' ||
-      typeof (detail as Record<string, unknown>).credential_configuration_id !== 'string'
+      (detail as Record<string, unknown>).type !== 'openid_credential'
     ) {
+      throw invalidAuthorizationDetails("Each 'authorization_details' entry must be an 'openid_credential'")
+    }
+
+    const authorizationDetail = detail as Record<string, unknown>
+    const credentialConfigurationIdsForDetail =
+      typeof authorizationDetail.credential_configuration_id === 'string'
+        ? [authorizationDetail.credential_configuration_id]
+        : typeof authorizationDetail.format === 'string'
+          ? Object.keys(
+              getCredentialConfigurationsMatchingRequestFormat({
+                issuerMetadata,
+                requestFormat: authorizationDetail as CredentialRequestFormatSpecific,
+              })
+            )
+          : []
+
+    if (credentialConfigurationIdsForDetail.length === 0) {
       throw invalidAuthorizationDetails(
-        "Each 'authorization_details' entry must be an 'openid_credential' with a 'credential_configuration_id'"
+        "Each 'authorization_details' entry must have a 'credential_configuration_id' or match a credential request format"
       )
     }
 
-    const credentialConfigurationId = (detail as Record<string, unknown>).credential_configuration_id as string
-    if (credentialConfigurationIds.has(credentialConfigurationId)) {
-      throw invalidAuthorizationDetails(
-        `Credential configuration '${credentialConfigurationId}' is requested more than once in 'authorization_details'`
-      )
-    }
-    credentialConfigurationIds.add(credentialConfigurationId)
+    return credentialConfigurationIdsForDetail.map((credentialConfigurationId) => {
+      if (credentialConfigurationIds.has(credentialConfigurationId)) {
+        throw invalidAuthorizationDetails(
+          `Credential configuration '${credentialConfigurationId}' is requested more than once in 'authorization_details'`
+        )
+      }
+      credentialConfigurationIds.add(credentialConfigurationId)
 
-    return { type: 'openid_credential', credentialConfigurationId }
+      return { type: 'openid_credential', credentialConfigurationId }
+    })
   })
 }
 

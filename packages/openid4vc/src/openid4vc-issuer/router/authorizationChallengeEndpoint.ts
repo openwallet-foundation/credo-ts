@@ -111,7 +111,8 @@ async function handleAuthorizationChallengeNoAuthSession(options: {
   const internalAuthorizationServerMetadata = issuerMetadata.authorizationServers[0]
 
   const requestedAuthorizationDetails = parseOpenIdCredentialAuthorizationDetails(
-    authorizationChallengeRequest.authorization_details
+    authorizationChallengeRequest.authorization_details,
+    issuerMetadata
   )
   if (!authorizationChallengeRequest.scope && !requestedAuthorizationDetails) {
     throw new Oauth2ServerErrorResponseError({
@@ -129,10 +130,19 @@ async function handleAuthorizationChallengeNoAuthSession(options: {
 
     const allowedStates = [OpenId4VcIssuanceSessionState.OfferCreated, OpenId4VcIssuanceSessionState.OfferUriRetrieved]
     if (!issuanceSession || !allowedStates.includes(issuanceSession.state)) {
-      throw new Oauth2ServerErrorResponseError({
-        error: Oauth2ErrorCodes.InvalidRequest,
-        error_description: `Invalid 'issuer_state' parameter`,
-      })
+      throw new Oauth2ServerErrorResponseError(
+        {
+          error: Oauth2ErrorCodes.InvalidRequest,
+          error_description: `Invalid 'issuer_state' parameter`,
+        },
+        {
+          internalMessage: !issuanceSession
+            ? `Issuance session not found for 'issuer_state' parameter '${authorizationChallengeRequest.issuer_state}'`
+            : `Issuance session '${issuanceSession.id}' has state '${
+                issuanceSession.state
+              }' but expected one of ${allowedStates.join(', ')}`,
+        }
+      )
     }
   } else {
     const { requestedScopes, requestedCredentialConfigurations: scopeCredentialConfigurations } =
@@ -172,9 +182,14 @@ async function handleAuthorizationChallengeNoAuthSession(options: {
     })
 
     if (!issuanceSession) {
-      throw new Oauth2ServerErrorResponseError({
-        error: Oauth2ErrorCodes.AccessDenied,
-      })
+      throw new Oauth2ServerErrorResponseError(
+        {
+          error: Oauth2ErrorCodes.AccessDenied,
+        },
+        {
+          internalMessage: `Received authorization challenge request without 'issuer_state', and the 'getDynamicIssuanceSession' callback is not configured on the openid4vc issuer module.`,
+        }
+      )
     }
   }
 

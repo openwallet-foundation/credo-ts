@@ -334,7 +334,8 @@ export function handleTokenRequest(config: OpenId4VcIssuerModuleConfig) {
       }
 
       const requestedAuthorizationDetails = parseOpenIdCredentialAuthorizationDetails(
-        accessTokenRequest.authorization_details
+        accessTokenRequest.authorization_details,
+        issuerMetadata
       )
       if (requestedAuthorizationDetails) {
         const offeredCredentialConfigurations = getOfferedCredentials(
@@ -342,7 +343,8 @@ export function handleTokenRequest(config: OpenId4VcIssuerModuleConfig) {
           issuerMetadata.credentialIssuer.credential_configurations_supported
         )
         const authorizedCredentialConfigurations =
-          grant.grantType === preAuthorizedCodeGrantIdentifier
+          grant.grantType === preAuthorizedCodeGrantIdentifier ||
+          (grant.grantType === refreshTokenGrantIdentifier && parsedRefreshToken?.preAuthorizedCode)
             ? offeredCredentialConfigurations
             : issuanceSession.credentialAuthorizationDetails
               ? getOfferedCredentials(

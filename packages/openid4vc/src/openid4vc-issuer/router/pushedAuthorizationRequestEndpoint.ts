@@ -58,7 +58,8 @@ export async function handlePushedAuthorizationRequest(
   const internalAuthorizationServerMetadata = issuerMetadata.authorizationServers[0]
 
   const requestedAuthorizationDetails = parseOpenIdCredentialAuthorizationDetails(
-    parsedAuthorizationRequest.authorizationRequest.authorization_details
+    parsedAuthorizationRequest.authorizationRequest.authorization_details,
+    issuerMetadata
   )
   if (!parsedAuthorizationRequest.authorizationRequest.scope && !requestedAuthorizationDetails) {
     throw new Oauth2ServerErrorResponseError({
@@ -256,10 +257,19 @@ export async function handlePushedAuthorizationRequest(
     redirectUris = dynamicConfiguration.redirectUris
     dpopPolicy = dynamicConfiguration.dpopPolicy
   } else {
+    const requestedScopesForChainedAuthorization = [
+      ...new Set([
+        ...requestedScopes,
+        ...Object.values(requestedCredentialConfigurations).flatMap((configuration) =>
+          configuration.scope ? [configuration.scope] : []
+        ),
+      ]),
+    ]
+
     try {
       scopes = openId4VcIssuerService.getStaticChainedAuthorizationScopes({
         authorizationServerConfig,
-        requestedScopes,
+        requestedScopes: requestedScopesForChainedAuthorization,
       })
     } catch (error) {
       throw new Oauth2ServerErrorResponseError(
@@ -400,7 +410,8 @@ export function configurePushedAuthorizationRequestEndpoint(router: Router, conf
         }
 
         const requestedAuthorizationDetails = parseOpenIdCredentialAuthorizationDetails(
-          parseResult.authorizationRequest.authorization_details
+          parseResult.authorizationRequest.authorization_details,
+          issuerMetadata
         )
         if (!parseResult.authorizationRequest.scope && !requestedAuthorizationDetails) {
           throw new Oauth2ServerErrorResponseError({
