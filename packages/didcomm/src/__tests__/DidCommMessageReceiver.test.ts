@@ -251,6 +251,24 @@ describe('DidCommMessageReceiver', () => {
         expect(dispatch).not.toHaveBeenCalled()
       })
 
+      // A peer that starts again on the same DIDs after a hangup or a loss of state uses the same pair, so the pair
+      // of previous DIDs does not select the connection
+      it('goes without the connection when it crossed a rotation of each party', async () => {
+        const oldAliceDid = aliceBobConnection.did as string
+        const oldBobDid = bobAliceConnection.did as string
+        await aliceAgent.didcomm.connections.rotate({ connectionId: aliceBobConnection.id })
+        await waitForDidRotateSubject(bobReplay, {})
+        await bobAgent.didcomm.connections.rotate({ connectionId: bobAliceConnection.id })
+
+        const signed = await signAs(aliceAgent, oldAliceDid, { ...ping, to: [oldBobDid] })
+        const dispatch = vi.spyOn(bobAgent.dependencyManager.resolve(DidCommDispatcher), 'dispatch').mockResolvedValue()
+
+        await receive(signed)
+
+        const [messageContext] = dispatch.mock.calls[0]
+        expect(messageContext.connection).toBeUndefined()
+      })
+
       it.each([
         { name: 'rotate', type: DidCommDidRotateMessage.type.messageTypeUri, body: { to_did: 'did:example:new' } },
         { name: 'hangup', type: DidCommHangupMessage.type.messageTypeUri, body: {} },
