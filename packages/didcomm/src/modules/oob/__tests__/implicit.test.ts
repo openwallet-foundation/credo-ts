@@ -1,4 +1,11 @@
-import { type BaseEvent, type DidDocumentKey, getDidPeer4ShortFormForEquivalence, Kms } from '@credo-ts/core'
+import {
+  type BaseEvent,
+  type DidDocumentKey,
+  DidRepository,
+  getDidPeer4ShortFormForEquivalence,
+  JsonTransformer,
+  Kms,
+} from '@credo-ts/core'
 import { first, firstValueFrom, timeout } from 'rxjs'
 import type { MockInstance } from 'vitest'
 import { Agent } from '../../../../../core/src/agent/Agent'
@@ -372,6 +379,59 @@ describe('out of band implicit', () => {
       expect(await aliceAgent.didcomm.connections.getById(aliceFaberConnection.id)).toMatchObject({
         theirDid: faberAliceConnection.did,
         previousTheirDids: [aliasDid, faberDid],
+      })
+    } finally {
+      resolveAlias.mockRestore()
+    }
+  })
+
+  test('v2 implicit invitation to an alternative DID with key ids of its own: the inviter finds its key', async () => {
+    const aliasDid = `did:inmemory:${uuid()}`
+    const faberDid = await createInMemoryDid(faberAgent, 'rxjs:faber', {
+      withKeyAgreement: true,
+      alsoKnownAs: [aliasDid],
+    })
+    // A did:webvh publishes its parallel did:web document in this way: each id names the did:web DID
+    const faberDidDocument = await faberAgent.dids.resolveDidDocument(faberDid)
+    const aliasDidDocument = JsonTransformer.fromJSON(
+      {
+        ...JSON.parse(JSON.stringify(faberDidDocument.toJSON()).replaceAll(faberDid, aliasDid)),
+        alsoKnownAs: [faberDid],
+      },
+      DidDocument
+    )
+    const resolveAlias = resolveAliasTo(aliasDid, aliasDidDocument)
+    const didRepository = faberAgent.dependencyManager.resolve(DidRepository)
+    const faberDidRecord = await didRepository.findCreatedDid(faberAgent.context, faberDid)
+    if (!faberDidRecord) throw new Error('Expected a DID record')
+    faberDidRecord.setTag('alternativeDids', [aliasDid])
+    await didRepository.update(faberAgent.context, faberDidRecord)
+    const [aliceMessageReplay] = setupEventReplaySubjects(
+      [aliceAgent],
+      [DidCommBasicMessageEventTypes.DidCommBasicMessageV2StateChanged]
+    )
+
+    try {
+      const { connectionRecord: aliceFaberConnection } = await aliceAgent.didcomm.oob.receiveImplicitInvitation({
+        did: aliasDid,
+        didCommVersion: 'v2',
+        label: 'alice',
+      })
+      if (!aliceFaberConnection) throw new Error('Expected a connection')
+      await aliceAgent.didcomm.basicMessages.sendMessage(aliceFaberConnection.id, 'to the alternative DID')
+      await waitForBasicMessageSubject(faberMessageReplay, { content: 'to the alternative DID' })
+      const [faberAliceConnection] = await faberAgent.didcomm.connections.findAllByQuery({
+        theirDid: aliceFaberConnection.did,
+      })
+
+      await faberAgent.didcomm.basicMessages.sendMessage(faberAliceConnection.id, 'from the inviter')
+      await waitForBasicMessageSubject(aliceMessageReplay, { content: 'from the inviter' })
+
+      // The inviter moved to a DID for this connection, and the from_prior of its answer names the alternative DID
+      expect(faberAliceConnection.previousDids).toEqual([aliasDid])
+      expect(await aliceAgent.didcomm.connections.getById(aliceFaberConnection.id)).toMatchObject({
+        theirDid: faberAliceConnection.did,
+        previousTheirDids: [aliasDid],
       })
     } finally {
       resolveAlias.mockRestore()

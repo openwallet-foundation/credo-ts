@@ -10,6 +10,7 @@ import {
   RecordNotFoundError,
 } from '@credo-ts/core'
 import {
+  changeDidOfDidUrl,
   getResolvedDidcommServiceWithSigningKeyId,
   toAbsoluteDidUrl,
   toKeyAgreement,
@@ -122,7 +123,10 @@ export class DidCommV2KeyResolver {
     try {
       const dids = agentContext.resolve(DidsApi)
       const { didDocument, keys } = await dids.resolveCreatedDidDocumentWithKeys(didOnly)
-      const verificationMethod = didDocument.dereferenceKey(keyRef, ['keyAgreement'])
+      // A kid under an alternative DID of the record names the key by the same fragment
+      const verificationMethod = didDocument.dereferenceKey(changeDidOfDidUrl(keyRef, didOnly, didDocument.id), [
+        'keyAgreement',
+      ])
       const publicJwk = getPublicJwkFromVerificationMethod(verificationMethod)
 
       const key = keys?.find(({ didDocumentRelativeKeyId }) => verificationMethod.id.endsWith(didDocumentRelativeKeyId))

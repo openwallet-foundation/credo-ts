@@ -37,7 +37,7 @@ import { DidCommConnectionHangupReason, DidCommDidExchangeState } from '../model
 import type { DidCommConnectionRecord } from '../repository'
 import { DidCommConnectionMetadataKeys } from '../repository/DidCommConnectionMetadataTypes'
 import { DidCommConnectionService } from './DidCommConnectionService'
-import { addSharedDid, createPeerDidForV2OOB, toAbsoluteDidUrl } from './helpers'
+import { addSharedDid, changeDidOfDidUrl, createPeerDidForV2OOB, toAbsoluteDidUrl } from './helpers'
 
 const FROM_PRIOR_CLAIMS = ['iss', 'sub', 'iat']
 
@@ -512,7 +512,8 @@ export class DidCommDidRotateV2Service {
       payload,
       protectedHeaderOptions: {
         alg: publicJwk.signatureAlgorithm,
-        kid: toAbsoluteDidUrl(priorDid, authVm.id),
+        // The peer looks for the kid in the document of `iss`, and priorDid can be an alternative DID of the record
+        kid: toAbsoluteDidUrl(priorDid, changeDidOfDidUrl(authVm.id, didDocument.id, priorDid)),
         typ: 'JWT',
       },
     })
