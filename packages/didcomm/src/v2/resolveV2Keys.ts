@@ -1,5 +1,6 @@
 import {
   AgentContext,
+  areEquivalentDidPeer4Forms,
   DidKey,
   DidResolverService,
   DidsApi,
@@ -12,6 +13,7 @@ import {
 import {
   getResolvedDidcommServiceWithSigningKeyId,
   toAbsoluteDidUrl,
+  toDidUrlOfDid,
   toKeyAgreement,
 } from '../modules/connections/services/helpers'
 import { DidCommOutOfBandRole } from '../modules/oob/domain/DidCommOutOfBandRole'
@@ -24,6 +26,14 @@ import type { DidCommV2EncryptedMessage, DidCommV2KeyAgreementJwk } from './type
 type ResolvedRecipientKey = {
   recipientKey: DidCommV2KeyAgreementJwk & { keyId: string }
   matchedKid: string
+  /** Our DID in the form of its record, when the kid names it in the other did:peer:4 form */
+  recipientDid?: string
+}
+
+type ResolvedSender = {
+  publicJwk: Kms.PublicJwk
+  /** The sender DID in the form of the resolved document, when the skid names it in the other did:peer:4 form */
+  did: string
 }
 
 function toKeyAgreementWithKeyId(
@@ -79,17 +89,28 @@ export class DidCommV2KeyResolver {
    * Used for ECDH-1PU authcrypt verification.
    */
   public async resolveSenderKey(agentContext: AgentContext, skid: string): Promise<Kms.PublicJwk | null> {
+    return (await this.resolveSender(agentContext, skid))?.publicJwk ?? null
+  }
+
+  /**
+   * Resolve the sender key and the sender DID from skid (DID URL).
+   *
+   * A peer may name its did:peer:4 in the short form after it sent the long form. The short form resolves
+   * from the stored record, and the document of that record has the long form as its id.
+   */
+  public async resolveSender(agentContext: AgentContext, skid: string): Promise<ResolvedSender | null> {
     if (!skid.startsWith('did:')) return null
 
     try {
       const didOnly = skid.includes('#') ? skid.split('#')[0] : skid
       const didDocument = await this.didResolverService.resolveDidDocument(agentContext, didOnly)
+      const senderDid = areEquivalentDidPeer4Forms(didOnly, didDocument.id) ? didDocument.id : didOnly
 
       let senderJwk: Kms.PublicJwk | undefined
       let vmId: string | undefined
 
       if (skid.includes('#')) {
-        const vm = didDocument.dereferenceKey(skid, ['keyAgreement'])
+        const vm = didDocument.dereferenceKey(toDidUrlOfDid(skid, senderDid), ['keyAgreement'])
         senderJwk = getPublicJwkFromVerificationMethod(vm)
         vmId = typeof vm === 'object' && vm !== null && 'id' in vm ? (vm as { id: string }).id : undefined
       } else {
@@ -103,8 +124,8 @@ export class DidCommV2KeyResolver {
 
       if (!senderJwk) return null
 
-      if (vmId) senderJwk.keyId = toAbsoluteDidUrl(didOnly, vmId)
-      return senderJwk
+      if (vmId) senderJwk.keyId = toAbsoluteDidUrl(senderDid, vmId)
+      return { publicJwk: senderJwk, did: senderDid }
     } catch {
       return null
     }
@@ -122,13 +143,19 @@ export class DidCommV2KeyResolver {
     try {
       const dids = agentContext.resolve(DidsApi)
       const { didDocument, keys } = await dids.resolveCreatedDidDocumentWithKeys(didOnly)
-      const verificationMethod = didDocument.dereferenceKey(keyRef, ['keyAgreement'])
+      // The record of a did:peer:4 answers for the short form too, and its document has the long form as its id
+      const recipientDid = areEquivalentDidPeer4Forms(didOnly, didDocument.id) ? didDocument.id : didOnly
+      const verificationMethod = didDocument.dereferenceKey(toDidUrlOfDid(keyRef, recipientDid), ['keyAgreement'])
       const publicJwk = getPublicJwkFromVerificationMethod(verificationMethod)
 
       const key = keys?.find(({ didDocumentRelativeKeyId }) => verificationMethod.id.endsWith(didDocumentRelativeKeyId))
 
       const keyId = key?.kmsKeyId ?? publicJwk.legacyKeyId
-      return { recipientKey: toKeyAgreementWithKeyId(publicJwk, keyId, key?.kmsBackend), matchedKid: kid }
+      return {
+        recipientKey: toKeyAgreementWithKeyId(publicJwk, keyId, key?.kmsBackend),
+        matchedKid: kid,
+        recipientDid,
+      }
     } catch {
       return null
     }
