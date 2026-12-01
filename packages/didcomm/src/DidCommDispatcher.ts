@@ -145,8 +145,11 @@ export class DidCommDispatcher {
           })
         }
 
+        // A reply over a return route uses the version of the inbound envelope, and a v1 envelope cannot carry a
+        // report-problem 2.0 message
         const outboundProblemReport: DidCommMessage | undefined =
           messageContext.connection.didcommVersion === 'v2' &&
+          messageContext.didcommVersion !== 'v1' &&
           problemReportMessage.type === DidCommProblemReportMessage.type.messageTypeUri
             ? DidCommProblemReportV2Message.fromProblemReportMessage(problemReportMessage, message)
             : problemReportMessage
