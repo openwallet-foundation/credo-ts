@@ -35,7 +35,8 @@ describe('parseOpenIdCredentialAuthorizationDetails', () => {
             },
           },
         ],
-        issuerMetadata
+        issuerMetadata,
+        issuerMetadata.credentialIssuer.credential_configurations_supported
       )
     ).toEqual([
       {
@@ -43,5 +44,15 @@ describe('parseOpenIdCredentialAuthorizationDetails', () => {
         credentialConfigurationId: 'universityDegree',
       },
     ])
+  })
+
+  test('rejects incomplete format-based authorization details', () => {
+    expect(() =>
+      parseOpenIdCredentialAuthorizationDetails(
+        [{ type: 'openid_credential', format: 'jwt_vc_json' }],
+        issuerMetadata,
+        issuerMetadata.credentialIssuer.credential_configurations_supported
+      )
+    ).toThrow("'credential_configuration_id' or match a credential request format")
   })
 })

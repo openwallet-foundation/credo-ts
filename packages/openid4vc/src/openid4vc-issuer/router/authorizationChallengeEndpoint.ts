@@ -110,9 +110,10 @@ async function handleAuthorizationChallengeNoAuthSession(options: {
   // The first authorization server in the issuer metadata is the internal (Credo) authorization server
   const internalAuthorizationServerMetadata = issuerMetadata.authorizationServers[0]
 
-  const requestedAuthorizationDetails = parseOpenIdCredentialAuthorizationDetails(
+  let requestedAuthorizationDetails = parseOpenIdCredentialAuthorizationDetails(
     authorizationChallengeRequest.authorization_details,
-    issuerMetadata
+    issuerMetadata,
+    issuerMetadata.credentialIssuer.credential_configurations_supported
   )
   if (!authorizationChallengeRequest.scope && !requestedAuthorizationDetails) {
     throw new Oauth2ServerErrorResponseError({
@@ -319,6 +320,11 @@ async function handleAuthorizationChallengeNoAuthSession(options: {
   const offeredCredentialConfigurations = getOfferedCredentials(
     issuanceSession.credentialOfferPayload.credential_configuration_ids,
     issuerMetadata.credentialIssuer.credential_configurations_supported
+  )
+  requestedAuthorizationDetails = parseOpenIdCredentialAuthorizationDetails(
+    authorizationChallengeRequest.authorization_details,
+    issuerMetadata,
+    offeredCredentialConfigurations
   )
 
   const allowedScopes = getScopesFromCredentialConfigurationsSupported(offeredCredentialConfigurations)

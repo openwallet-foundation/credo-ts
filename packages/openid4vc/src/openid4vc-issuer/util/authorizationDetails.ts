@@ -12,9 +12,44 @@ const invalidAuthorizationDetails = (description: string) =>
     error_description: description,
   })
 
-export function parseOpenIdCredentialAuthorizationDetails(
+const hasCredentialDefinition = (value: Record<string, unknown>) => {
+  const credentialDefinition = value.credential_definition
+  if (typeof credentialDefinition !== 'object' || credentialDefinition === null) return false
+
+  const types = (credentialDefinition as Record<string, unknown>).type
+  return Array.isArray(types) && types.every((type: unknown) => typeof type === 'string')
+}
+
+const isCredentialRequestFormat = (value: Record<string, unknown>): value is CredentialRequestFormatSpecific => {
+  if (typeof value.format !== 'string') return false
+
+  switch (value.format) {
+    case 'jwt_vc_json':
+      return hasCredentialDefinition(value)
+    case 'jwt_vc_json-ld':
+    case 'ldp_vc': {
+      const credentialDefinition = value.credential_definition as Record<string, unknown> | undefined
+      return (
+        hasCredentialDefinition(value) &&
+        Array.isArray(credentialDefinition?.['@context']) &&
+        credentialDefinition['@context'].every((context) => typeof context === 'string')
+      )
+    }
+    case 'vc+sd-jwt':
+      return typeof value.vct === 'string' || hasCredentialDefinition(value)
+    case 'mso_mdoc':
+      return typeof value.doctype === 'string'
+    default:
+      return false
+  }
+}
+
+export function parseOpenIdCredentialAuthorizationDetails<
+  Configurations extends OpenId4VciCredentialConfigurationsSupported,
+>(
   value: unknown,
-  issuerMetadata: OpenId4VciMetadata
+  issuerMetadata: OpenId4VciMetadata,
+  credentialConfigurationsSupported: Configurations
 ): OpenId4VciAuthorizationDetail[] | undefined {
   if (value === undefined) return undefined
 
@@ -45,13 +80,15 @@ export function parseOpenIdCredentialAuthorizationDetails(
     const credentialConfigurationIdsForDetail =
       typeof authorizationDetail.credential_configuration_id === 'string'
         ? [authorizationDetail.credential_configuration_id]
-        : typeof authorizationDetail.format === 'string'
-          ? Object.keys(
-              getCredentialConfigurationsMatchingRequestFormat({
-                issuerMetadata,
-                requestFormat: authorizationDetail as CredentialRequestFormatSpecific,
-              })
-            )
+        : isCredentialRequestFormat(authorizationDetail)
+          ? [
+              Object.keys(
+                getCredentialConfigurationsMatchingRequestFormat({
+                  issuerMetadata,
+                  requestFormat: authorizationDetail,
+                })
+              ).find((credentialConfigurationId) => credentialConfigurationId in credentialConfigurationsSupported),
+            ].filter((credentialConfigurationId): credentialConfigurationId is string => !!credentialConfigurationId)
           : []
 
     if (credentialConfigurationIdsForDetail.length === 0) {

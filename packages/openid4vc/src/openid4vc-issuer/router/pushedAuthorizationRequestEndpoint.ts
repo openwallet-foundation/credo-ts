@@ -57,9 +57,10 @@ export async function handlePushedAuthorizationRequest(
   // The first authorization server in the issuer metadata is the internal (Credo) authorization server
   const internalAuthorizationServerMetadata = issuerMetadata.authorizationServers[0]
 
-  const requestedAuthorizationDetails = parseOpenIdCredentialAuthorizationDetails(
+  let requestedAuthorizationDetails = parseOpenIdCredentialAuthorizationDetails(
     parsedAuthorizationRequest.authorizationRequest.authorization_details,
-    issuerMetadata
+    issuerMetadata,
+    issuerMetadata.credentialIssuer.credential_configurations_supported
   )
   if (!parsedAuthorizationRequest.authorizationRequest.scope && !requestedAuthorizationDetails) {
     throw new Oauth2ServerErrorResponseError({
@@ -167,6 +168,12 @@ export async function handlePushedAuthorizationRequest(
     issuanceSession.credentialOfferPayload.credential_configuration_ids,
     issuerMetadata.credentialIssuer.credential_configurations_supported
   )
+  requestedAuthorizationDetails = parseOpenIdCredentialAuthorizationDetails(
+    parsedAuthorizationRequest.authorizationRequest.authorization_details,
+    issuerMetadata,
+    offeredCredentialConfigurations
+  )
+
   const allowedScopes = getScopesFromCredentialConfigurationsSupported(offeredCredentialConfigurations)
   const requestedScopes = parsedAuthorizationRequest.authorizationRequest.scope
     ? getAllowedAndRequestedScopeValues({
@@ -411,7 +418,8 @@ export function configurePushedAuthorizationRequestEndpoint(router: Router, conf
 
         const requestedAuthorizationDetails = parseOpenIdCredentialAuthorizationDetails(
           parseResult.authorizationRequest.authorization_details,
-          issuerMetadata
+          issuerMetadata,
+          issuerMetadata.credentialIssuer.credential_configurations_supported
         )
         if (!parseResult.authorizationRequest.scope && !requestedAuthorizationDetails) {
           throw new Oauth2ServerErrorResponseError({

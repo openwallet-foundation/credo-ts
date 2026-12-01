@@ -271,15 +271,15 @@ export type OpenId4VciGetVerificationSession = (options: {
   issuanceSession: OpenId4VcIssuanceSessionRecord
 
   /**
-   * The credential configurations for which authorization has been requested based on the **scope**
-   * values. It doesn't mean the wallet will request all credentials to be issued.
+   * The credential configurations for which authorization has been requested through **scope**
+   * values and/or `authorization_details`. It doesn't mean the wallet will request all credentials
+   * to be issued.
    */
   requestedCredentialConfigurations: OpenId4VciCredentialConfigurationsSupportedWithFormats
 
   /**
-   * The scopes which were requested and are also present in the credential configurations supported
-   * that were offered. It will match with the scope values in the `requestedCredentialConfiguration`
-   * parameter
+   * The requested scopes that also appear in the offered credential configurations. This is empty
+   * when the wallet only uses `authorization_details`.
    */
   scopes: string[]
 }) => Promise<
@@ -454,9 +454,8 @@ interface OpenId4VciGetDynamicIssuanceSessionOptionsBase {
   clientId?: string
 
   /**
-   * The scopes which were requested and are also present in the credential configurations
-   * supported by the issuer. It matches with the scope values in the
-   * `requestedCredentialConfigurations` parameter.
+   * The requested scopes that also appear in the issuer's supported credential configurations.
+   * This is empty when the wallet only uses `authorization_details`.
    */
   requestedScopes: string[]
 
@@ -466,8 +465,8 @@ interface OpenId4VciGetDynamicIssuanceSessionOptionsBase {
   requestedAuthorizationDetails?: OpenId4VciAuthorizationDetail[]
 
   /**
-   * The credential configurations for which issuance has been requested based on the **scope**
-   * values. It doesn't mean the wallet will request all credentials to be issued.
+   * The credential configurations requested through **scope** values and/or `authorization_details`.
+   * It doesn't mean the wallet will request all credentials to be issued.
    */
   requestedCredentialConfigurations: OpenId4VciCredentialConfigurationsSupportedWithFormats
 }
@@ -577,8 +576,9 @@ export type OpenId4VciGetChainedAuthorizationRequestParameters = (options: {
   issuanceSession: OpenId4VcIssuanceSessionRecord
 
   /**
-   * The credential configurations for which authorization has been requested based on the **scope**
-   * values. It doesn't mean the wallet will request all credentials to be issued.
+   * The credential configurations for which authorization has been requested through **scope**
+   * values and/or `authorization_details`. It doesn't mean the wallet will request all credentials
+   * to be issued.
    */
   requestedCredentialConfigurations: OpenId4VciCredentialConfigurationsSupportedWithFormats
 

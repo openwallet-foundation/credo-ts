@@ -333,33 +333,39 @@ export function handleTokenRequest(config: OpenId4VcIssuerModuleConfig) {
         }
       }
 
+      const offeredCredentialConfigurations = getOfferedCredentials(
+        issuanceSession.credentialOfferPayload.credential_configuration_ids,
+        issuerMetadata.credentialIssuer.credential_configurations_supported
+      )
+      const authorizedCredentialConfigurations = issuanceSession.credentialAuthorizationDetails
+        ? getOfferedCredentials(
+            issuanceSession.credentialAuthorizationDetails.map((detail) => detail.credentialConfigurationId),
+            offeredCredentialConfigurations
+          )
+        : grant.grantType === preAuthorizedCodeGrantIdentifier ||
+            (grant.grantType === refreshTokenGrantIdentifier && parsedRefreshToken?.preAuthorizedCode)
+          ? offeredCredentialConfigurations
+          : getCredentialConfigurationsSupportedForScopes(
+              offeredCredentialConfigurations,
+              issuanceSession.authorization?.scopes ?? []
+            )
       const requestedAuthorizationDetails = parseOpenIdCredentialAuthorizationDetails(
         accessTokenRequest.authorization_details,
-        issuerMetadata
+        issuerMetadata,
+        authorizedCredentialConfigurations
       )
       if (requestedAuthorizationDetails) {
-        const offeredCredentialConfigurations = getOfferedCredentials(
-          issuanceSession.credentialOfferPayload.credential_configuration_ids,
-          issuerMetadata.credentialIssuer.credential_configurations_supported
-        )
-        const authorizedCredentialConfigurations =
-          grant.grantType === preAuthorizedCodeGrantIdentifier ||
-          (grant.grantType === refreshTokenGrantIdentifier && parsedRefreshToken?.preAuthorizedCode)
-            ? offeredCredentialConfigurations
-            : issuanceSession.credentialAuthorizationDetails
-              ? getOfferedCredentials(
-                  issuanceSession.credentialAuthorizationDetails.map((detail) => detail.credentialConfigurationId),
-                  offeredCredentialConfigurations
-                )
-              : getCredentialConfigurationsSupportedForScopes(
-                  offeredCredentialConfigurations,
-                  issuanceSession.authorization?.scopes ?? []
-                )
         const requestedCredentialConfigurations = getCredentialConfigurationsForAuthorizationDetails(
           requestedAuthorizationDetails,
           authorizedCredentialConfigurations
         )
         if (!issuanceSession.credentialAuthorizationDetails) {
+          if (grant.grantType === refreshTokenGrantIdentifier) {
+            throw new Oauth2ServerErrorResponseError({
+              error: 'invalid_authorization_details',
+              error_description: "'authorization_details' cannot be added using a refresh token",
+            })
+          }
           issuanceSession.credentialAuthorizationDetails = Object.keys(requestedCredentialConfigurations).map(
             (credentialConfigurationId) => ({
               credentialConfigurationId,

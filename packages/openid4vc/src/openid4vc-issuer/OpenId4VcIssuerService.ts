@@ -836,11 +836,9 @@ export class OpenId4VcIssuerService {
       credentialResponseJwt = immediateResult.credentialResponseJwt
 
       issuanceSession.issuedCredentials.push(credentialConfigurationId)
-      const totalCredentialConfigurations = this.getAuthorizedCredentialConfigurationCount(issuanceSession)
-      const newState =
-        issuanceSession.issuedCredentials.length >= totalCredentialConfigurations
-          ? OpenId4VcIssuanceSessionState.Completed
-          : OpenId4VcIssuanceSessionState.CredentialsPartiallyIssued
+      const newState = this.hasIssuedAllAuthorizedCredentialConfigurations(issuanceSession)
+        ? OpenId4VcIssuanceSessionState.Completed
+        : OpenId4VcIssuanceSessionState.CredentialsPartiallyIssued
       await this.updateState(agentContext, issuanceSession, newState)
     }
 
@@ -977,10 +975,9 @@ export class OpenId4VcIssuerService {
       )
 
       // Determine new state
-      const newState =
-        issuanceSession.issuedCredentials.length >= this.getAuthorizedCredentialConfigurationCount(issuanceSession)
-          ? OpenId4VcIssuanceSessionState.Completed
-          : OpenId4VcIssuanceSessionState.CredentialsPartiallyIssued
+      const newState = this.hasIssuedAllAuthorizedCredentialConfigurations(issuanceSession)
+        ? OpenId4VcIssuanceSessionState.Completed
+        : OpenId4VcIssuanceSessionState.CredentialsPartiallyIssued
 
       await this.updateState(agentContext, issuanceSession, newState)
     }
@@ -2290,10 +2287,13 @@ export class OpenId4VcIssuerService {
     return requestedScopes.flatMap((scope) => scopesMapping[scope])
   }
 
-  private getAuthorizedCredentialConfigurationCount(issuanceSession: OpenId4VcIssuanceSessionRecord) {
-    return (
-      issuanceSession.credentialAuthorizationDetails?.length ??
-      issuanceSession.credentialOfferPayload.credential_configuration_ids.length
+  private hasIssuedAllAuthorizedCredentialConfigurations(issuanceSession: OpenId4VcIssuanceSessionRecord) {
+    const authorizedCredentialConfigurationIds =
+      issuanceSession.credentialAuthorizationDetails?.map((detail) => detail.credentialConfigurationId) ??
+      issuanceSession.credentialOfferPayload.credential_configuration_ids
+
+    return authorizedCredentialConfigurationIds.every((credentialConfigurationId) =>
+      issuanceSession.issuedCredentials.includes(credentialConfigurationId)
     )
   }
 
