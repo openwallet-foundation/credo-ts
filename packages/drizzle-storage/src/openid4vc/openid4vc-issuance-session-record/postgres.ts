@@ -1,6 +1,7 @@
 import type {
   OpenId4VcIssuanceSessionAuthorization,
   OpenId4VcIssuanceSessionChainedIdentity,
+  OpenId4VcIssuanceSessionCredentialAuthorizationDetail,
   OpenId4VcIssuanceSessionDpop,
   OpenId4VcIssuanceSessionPkce,
   OpenId4VcIssuanceSessionPresentation,
@@ -69,6 +70,9 @@ export const openId4VcIssuanceSession = pgTable(
     issuanceMetadata: jsonb('issuance_metadata').$type<Record<string, unknown>>(),
 
     transactions: jsonb().$type<OpenId4VcIssuanceSessionRecordTransaction[]>(),
+    credentialAuthorizationDetails: jsonb('credential_authorization_details').$type<
+      OpenId4VcIssuanceSessionCredentialAuthorizationDetail[]
+    >(),
 
     chainedIdentity: jsonb().$type<
       Omit<OpenId4VcIssuanceSessionChainedIdentity, 'requestUriExpiresAt'> & { requestUriExpiresAt?: string }

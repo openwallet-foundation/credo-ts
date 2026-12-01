@@ -1,6 +1,7 @@
 import type {
   OpenId4VcIssuanceSessionAuthorization,
   OpenId4VcIssuanceSessionChainedIdentity,
+  OpenId4VcIssuanceSessionCredentialAuthorizationDetail,
   OpenId4VcIssuanceSessionDpop,
   OpenId4VcIssuanceSessionPresentation,
   OpenId4VcIssuanceSessionRecord,
@@ -48,6 +49,9 @@ export const openId4VcIssuanceSession = sqliteTable(
     issuanceMetadata: text('issuance_metadata', { mode: 'json' }).$type<Record<string, unknown>>(),
 
     transactions: text({ mode: 'json' }).$type<OpenId4VcIssuanceSessionRecordTransaction[]>(),
+    credentialAuthorizationDetails: text('credential_authorization_details', { mode: 'json' }).$type<
+      OpenId4VcIssuanceSessionCredentialAuthorizationDetail[]
+    >(),
 
     chainedIdentity: text({ mode: 'json' }).$type<
       Omit<OpenId4VcIssuanceSessionChainedIdentity, 'requestUriExpiresAt'> & { requestUriExpiresAt?: string }

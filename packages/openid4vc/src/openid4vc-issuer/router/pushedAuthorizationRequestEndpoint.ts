@@ -32,6 +32,10 @@ import {
   OpenId4VcIssuanceSessionRepository,
   OpenId4VcIssuerRecord,
 } from '../repository'
+import {
+  getCredentialConfigurationsForAuthorizationDetails,
+  parseOpenIdCredentialAuthorizationDetails,
+} from '../util/authorizationDetails'
 import { getPkceFromAuthorizationRequest } from '../util/pkce'
 import { getClientAttestationToVerify } from '../util/walletAttestation'
 import type { OpenId4VcIssuanceRequest } from './requestContext'
@@ -53,10 +57,13 @@ export async function handlePushedAuthorizationRequest(
   // The first authorization server in the issuer metadata is the internal (Credo) authorization server
   const internalAuthorizationServerMetadata = issuerMetadata.authorizationServers[0]
 
-  if (!parsedAuthorizationRequest.authorizationRequest.scope) {
+  const requestedAuthorizationDetails = parseOpenIdCredentialAuthorizationDetails(
+    parsedAuthorizationRequest.authorizationRequest.authorization_details
+  )
+  if (!parsedAuthorizationRequest.authorizationRequest.scope && !requestedAuthorizationDetails) {
     throw new Oauth2ServerErrorResponseError({
       error: Oauth2ErrorCodes.InvalidScope,
-      error_description: `Missing required 'scope' parameter`,
+      error_description: `Missing required 'scope' or 'authorization_details' parameter`,
     })
   }
 
@@ -160,21 +167,32 @@ export async function handlePushedAuthorizationRequest(
     issuerMetadata.credentialIssuer.credential_configurations_supported
   )
   const allowedScopes = getScopesFromCredentialConfigurationsSupported(offeredCredentialConfigurations)
-  const requestedScopes = getAllowedAndRequestedScopeValues({
-    allowedScopes,
-    requestedScope: parsedAuthorizationRequest.authorizationRequest.scope,
-  })
-  const requestedCredentialConfigurations = getCredentialConfigurationsSupportedForScopes(
-    offeredCredentialConfigurations,
-    requestedScopes
-  ) as OpenId4VciCredentialConfigurationsSupportedWithFormats
-  if (requestedScopes.length === 0 || Object.keys(requestedCredentialConfigurations).length === 0) {
+  const requestedScopes = parsedAuthorizationRequest.authorizationRequest.scope
+    ? getAllowedAndRequestedScopeValues({
+        allowedScopes,
+        requestedScope: parsedAuthorizationRequest.authorizationRequest.scope,
+      })
+    : []
+  const requestedCredentialConfigurations = {
+    ...getCredentialConfigurationsSupportedForScopes(offeredCredentialConfigurations, requestedScopes),
+    ...getCredentialConfigurationsForAuthorizationDetails(
+      requestedAuthorizationDetails,
+      offeredCredentialConfigurations
+    ),
+  } as OpenId4VciCredentialConfigurationsSupportedWithFormats
+  if (Object.keys(requestedCredentialConfigurations).length === 0) {
     throw new Oauth2ServerErrorResponseError({
       error: Oauth2ErrorCodes.InvalidScope,
-      error_description: `No requested 'scope' values match with offered credential configurations.`,
+      error_description: `No requested credentials match with offered credential configurations.`,
     })
   }
 
+  issuanceSession.credentialAuthorizationDetails = requestedAuthorizationDetails
+    ? Object.keys(requestedCredentialConfigurations).map((credentialConfigurationId) => ({
+        credentialConfigurationId,
+        credentialIdentifier: utils.uuid(),
+      }))
+    : undefined
   issuanceSession.authorization = {
     ...issuanceSession.authorization,
     scopes: requestedScopes,
@@ -381,10 +399,13 @@ export function configurePushedAuthorizationRequestEndpoint(router: Router, conf
           })
         }
 
-        if (!parseResult.authorizationRequest.scope) {
+        const requestedAuthorizationDetails = parseOpenIdCredentialAuthorizationDetails(
+          parseResult.authorizationRequest.authorization_details
+        )
+        if (!parseResult.authorizationRequest.scope && !requestedAuthorizationDetails) {
           throw new Oauth2ServerErrorResponseError({
             error: Oauth2ErrorCodes.InvalidScope,
-            error_description: `Missing required 'scope' parameter`,
+            error_description: `Missing required 'scope' or 'authorization_details' parameter`,
           })
         }
 
@@ -410,15 +431,25 @@ export function configurePushedAuthorizationRequestEndpoint(router: Router, conf
         } else {
           // Wallet-initiated: no credential offer. Let the application decide whether to allow it
           // and create the issuance session through the `getWalletInitiatedIssuanceSession` callback.
-          const { requestedScopes, requestedCredentialConfigurations } = getRequestedCredentialConfigurationsForScope({
-            credentialConfigurationsSupported: issuerMetadata.credentialIssuer.credential_configurations_supported,
-            requestedScope: parseResult.authorizationRequest.scope,
-          })
+          const { requestedScopes, requestedCredentialConfigurations: scopeCredentialConfigurations } = parseResult
+            .authorizationRequest.scope
+            ? getRequestedCredentialConfigurationsForScope({
+                credentialConfigurationsSupported: issuerMetadata.credentialIssuer.credential_configurations_supported,
+                requestedScope: parseResult.authorizationRequest.scope,
+              })
+            : { requestedScopes: [], requestedCredentialConfigurations: {} }
+          const requestedCredentialConfigurations = {
+            ...scopeCredentialConfigurations,
+            ...getCredentialConfigurationsForAuthorizationDetails(
+              requestedAuthorizationDetails,
+              issuerMetadata.credentialIssuer.credential_configurations_supported
+            ),
+          }
 
-          if (requestedScopes.length === 0 || Object.keys(requestedCredentialConfigurations).length === 0) {
+          if (Object.keys(requestedCredentialConfigurations).length === 0) {
             throw new Oauth2ServerErrorResponseError({
               error: Oauth2ErrorCodes.InvalidScope,
-              error_description: `No requested 'scope' values match with the credential configurations supported by the issuer.`,
+              error_description: `No requested credentials match with the credential configurations supported by the issuer.`,
             })
           }
 
@@ -430,6 +461,7 @@ export function configurePushedAuthorizationRequestEndpoint(router: Router, conf
             issuer,
             clientId: parseResult.authorizationRequest.client_id,
             requestedScopes,
+            requestedAuthorizationDetails: requestedAuthorizationDetails ?? [],
             requestedCredentialConfigurations:
               requestedCredentialConfigurations as OpenId4VciCredentialConfigurationsSupportedWithFormats,
             supportedAuthorizationFlows: ['chained'],

@@ -91,22 +91,21 @@ export function configureCredentialEndpoint(router: Router, config: OpenId4VcIss
       )
     }
 
-    // Already handle request without format/credential_configuration_id. Simplifies next code sections
-    if (!parsedCredentialRequest.format && !parsedCredentialRequest.credentialConfiguration) {
+    // Credential identifiers are resolved against the issuance session below.
+    if (
+      !parsedCredentialRequest.format &&
+      !parsedCredentialRequest.credentialConfiguration &&
+      !parsedCredentialRequest.credentialIdentifier
+    ) {
       return sendOauth2ErrorResponse(
         response,
         next,
         agentContext.config.logger,
         new Oauth2ServerErrorResponseError({
-          // Credo never grants credential_identifiers in the token response, so any identifier is unknown
-          error: parsedCredentialRequest.credentialIdentifier
-            ? Oauth2ErrorCodes.UnknownCredentialIdentifier
-            : Oauth2ErrorCodes.UnsupportedCredentialFormat,
-          error_description: parsedCredentialRequest.credentialIdentifier
-            ? `Credential identifier '${parsedCredentialRequest.credentialIdentifier}' is unknown`
-            : parsedCredentialRequest.credentialConfigurationId
-              ? `Credential configuration '${parsedCredentialRequest.credentialConfigurationId}' not supported`
-              : `Credential format '${parsedCredentialRequest.credentialRequest.format}' not supported`,
+          error: Oauth2ErrorCodes.UnsupportedCredentialFormat,
+          error_description: parsedCredentialRequest.credentialConfigurationId
+            ? `Credential configuration '${parsedCredentialRequest.credentialConfigurationId}' not supported`
+            : `Credential format '${parsedCredentialRequest.credentialRequest.format}' not supported`,
         })
       )
     }
@@ -222,6 +221,17 @@ export function configureCredentialEndpoint(router: Router, config: OpenId4VcIss
 
     const isExistingSession = issuanceSession !== null
     if (!issuanceSession) {
+      if (!issuanceSession && parsedCredentialRequest.credentialIdentifier) {
+        return sendOauth2ErrorResponse(
+          response,
+          next,
+          agentContext.config.logger,
+          new Oauth2ServerErrorResponseError({
+            error: Oauth2ErrorCodes.UnknownCredentialIdentifier,
+            error_description: `Credential identifier '${parsedCredentialRequest.credentialIdentifier}' is unknown`,
+          })
+        )
+      }
       // No session bound to the access token. This is a dynamic (wallet-initiated) issuance request
       // for an external authorization server. The credential configurations that can be issued are
       // derived from the access token scope and the credential request.
@@ -270,6 +280,7 @@ export function configureCredentialEndpoint(router: Router, config: OpenId4VcIss
       // neither is configured.
       try {
         issuanceSession = await openId4VcIssuerService.getDynamicIssuanceSession(agentContext, {
+          requestedAuthorizationDetails: [],
           origin: 'credentialRequest',
           issuer,
           clientId: tokenPayload.client_id,
