@@ -1,6 +1,6 @@
 import type { AgentContext } from '@credo-ts/core'
 import type { CallbackContext, Jwk, JwkSet } from '@openid4vc/oauth2'
-import type { OpenId4VcIssuerRecord } from '../openid4vc-issuer/repository'
+import type { OpenId4VcIssuerRecordWithOptionalClientSecrets } from '../openid4vc-issuer/repository'
 import { getPublishedJwk } from './utils'
 
 /**
@@ -34,7 +34,7 @@ export function getOid4vcLocalJwksCallback(
  * The JWK Set the JWKs endpoint serves for an issuer: the current and previous access token signing keys, each with the
  * `kid` that access tokens carry, so tokens signed before a rotation still verify.
  */
-export function getAccessTokenJwks(issuer: OpenId4VcIssuerRecord): JwkSet {
+export function getAccessTokenJwks(issuer: OpenId4VcIssuerRecordWithOptionalClientSecrets): JwkSet {
   return {
     keys: issuer.resolvedAccessTokenPublicJwks.map((key) => getPublishedJwk(key) as Jwk),
   }
@@ -44,6 +44,6 @@ export function getAccessTokenJwks(issuer: OpenId4VcIssuerRecord): JwkSet {
  * Returns the JWK Set that this agent publishes on `jwksUri` for an issuer's access token signing
  * keys, in exactly the shape the JWKs endpoint serves it.
  */
-export function getLocalAccessTokenJwks(jwksUri: string, issuer: OpenId4VcIssuerRecord) {
+export function getLocalAccessTokenJwks(jwksUri: string, issuer: OpenId4VcIssuerRecordWithOptionalClientSecrets) {
   return { [jwksUri]: getAccessTokenJwks(issuer) } satisfies Record<string, JwkSet>
 }
