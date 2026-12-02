@@ -1,6 +1,6 @@
 import type { AgentContext } from '../agent'
 import type { EventEmitter } from '../agent/EventEmitter'
-import { RecordDuplicateError, RecordNotFoundError } from '../error'
+import { CredoError, RecordDuplicateError, RecordNotFoundError } from '../error'
 import { CachedStorageService } from '../modules/cache/CachedStorageService'
 import { CacheModuleConfig } from '../modules/cache/CacheModuleConfig'
 import type { BaseRecord } from './BaseRecord'
@@ -72,12 +72,26 @@ export class Repository<T extends BaseRecord<any, any, any>> {
     })
   }
 
-  /** @inheritDoc {StorageService#updateByIdWithLock} */
+  /**
+   * @inheritDoc {StorageService#updateByIdWithLock}
+   *
+   * `updateCallback` can return `false` to skip the write. Returns `undefined` then.
+   */
   public async updateByIdWithLock(
     agentContext: AgentContext,
     id: string,
     updateCallback: (record: T) => Promise<T>
-  ): Promise<T> {
+  ): Promise<T>
+  public async updateByIdWithLock(
+    agentContext: AgentContext,
+    id: string,
+    updateCallback: (record: T) => Promise<T | false>
+  ): Promise<T | undefined>
+  public async updateByIdWithLock(
+    agentContext: AgentContext,
+    id: string,
+    updateCallback: (record: T) => Promise<T | false>
+  ): Promise<T | undefined> {
     const storageService = this.getStorageService(agentContext)
 
     // NOTE: we might want to not do this, to allow the caller to handle it, (e.g. they might already
@@ -87,11 +101,28 @@ export class Repository<T extends BaseRecord<any, any, any>> {
     if (!storageService.updateByIdWithLock) {
       const record = await this.getById(agentContext, id)
       const updatedRecord = await updateCallback(record)
+      if (updatedRecord === false) return undefined
       await this.update(agentContext, updatedRecord)
       return updatedRecord
     }
 
-    const updatedRecord = await storageService.updateByIdWithLock(agentContext, this.recordClass, id, updateCallback)
+    let skipped = false
+    let updatedRecord: T
+    try {
+      updatedRecord = await storageService.updateByIdWithLock(agentContext, this.recordClass, id, async (record) => {
+        const callbackRecord = await updateCallback(record)
+        if (callbackRecord === false) {
+          skipped = true
+          // Throwing skips the write
+          throw new CredoError(`Update of record '${id}' skipped`)
+        }
+        return callbackRecord
+      })
+    } catch (error) {
+      if (skipped) return undefined
+      throw error
+    }
+
     this.eventEmitter.emit<RecordUpdatedEvent<T>>(agentContext, {
       type: RepositoryEventTypes.RecordUpdated,
       payload: {

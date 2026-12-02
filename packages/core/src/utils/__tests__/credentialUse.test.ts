@@ -608,7 +608,7 @@ describe('credentialUse', () => {
                 { compactSdJwtVc: thirdCompact },
               ],
             })
-            return callback(freshRecord)
+            return (await callback(freshRecord)) || undefined
           })
 
           const record = new SdJwtVcRecord({
@@ -651,7 +651,7 @@ describe('credentialUse', () => {
               id,
               credentialInstances: [{ compactSdJwtVc: firstCompact }, { compactSdJwtVc: secondCompact }],
             })
-            return callback(freshRecord)
+            return (await callback(freshRecord)) || undefined
           })
 
           const record = new SdJwtVcRecord({
@@ -709,7 +709,7 @@ describe('credentialUse', () => {
               id,
               credentialInstances: [{ compactSdJwtVc: firstCompact }],
             })
-            return callback(freshRecord)
+            return (await callback(freshRecord)) || undefined
           })
 
           const record = new SdJwtVcRecord({
@@ -748,7 +748,7 @@ describe('credentialUse', () => {
               credentialInstances: [{ compactSdJwtVc: firstCompact }],
             })
             freshRecord.multiInstanceState = CredentialMultiInstanceState.SingleInstanceUsed
-            return callback(freshRecord)
+            return (await callback(freshRecord)) || undefined
           })
 
           const record = new SdJwtVcRecord({
