@@ -15,7 +15,7 @@ import { CredoError } from '../../error'
 import { injectable } from '../../plugins'
 import { dateToSeconds } from '../../utils'
 import { DidsApi, parseDid } from '../dids'
-import { TokenStatusListModuleConfig } from './TokenStatusListModuleConfig'
+import { fetchStatusListResponse } from './fetchStatusListResponse'
 import type {
   CreateTokenStatusListOptions,
   FetchTokenStatusListOptions,
@@ -290,11 +290,7 @@ export class TokenStatusListService {
     const token = await fetchStatusList({
       uri: options.uri,
       acceptedFormats: options.acceptedFormats,
-      customFetcher: (url, init) =>
-        agentContext.config.fetch(url, {
-          ...init,
-          maxResponseBytes: agentContext.resolve(TokenStatusListModuleConfig).maxStatusListBytes,
-        }),
+      customFetcher: (url, init) => fetchStatusListResponse(agentContext, url, init),
     })
 
     if (token instanceof Uint8Array) {

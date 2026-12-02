@@ -5,7 +5,7 @@ import { CredoError } from '../../error'
 import { KeyManagementApi, type KmsJwkPublicEcdh, type KnownJwaHpkeAlgorithm, PublicJwk } from '../../modules/kms'
 import { type FetchedMdocStatusLists, fetchMdocStatusList } from '../../modules/mdoc/mdocStatusListCache'
 import { mdocRawToTrustedCertificate } from '../../modules/mdoc/mdocUtil'
-import { TokenStatusListModuleConfig } from '../../modules/token-status-list/TokenStatusListModuleConfig'
+import { fetchStatusListResponse } from '../../modules/token-status-list/fetchStatusListResponse'
 import { X509Service } from '../../modules/x509/X509Service'
 import { getMac0Context } from './mac0Context'
 import { getSign1Context } from './sign1Context'
@@ -37,11 +37,7 @@ export const getMdocContext = (
   return {
     // Only used for the status and identifier lists that an mdoc references
     fetch: (url, init, context) => {
-      const fetch = () =>
-        agentContext.config.fetch(url, {
-          ...init,
-          maxResponseBytes: agentContext.resolve(TokenStatusListModuleConfig).maxStatusListBytes,
-        })
+      const fetch = () => fetchStatusListResponse(agentContext, url, init)
 
       // The library fetches lists by their uri string
       return typeof url === 'string'

@@ -13,8 +13,8 @@ import { isAllowedHttpUrl } from '../../utils/uri'
 import { getPublicJwkFromVerificationMethod, parseDid } from '../dids'
 import { KeyManagementApi, PublicJwk } from '../kms'
 import { getStatusListSignerKeyPurposeOptions } from '../token-status-list/assertStatusListSignerKeyPurpose'
+import { fetchStatusListResponse } from '../token-status-list/fetchStatusListResponse'
 import { getCachedStatusList, setCachedStatusListJwt } from '../token-status-list/statusListCache'
-import { TokenStatusListModuleConfig } from '../token-status-list/TokenStatusListModuleConfig'
 import { ClaimFormat } from '../vc/index'
 import { type EncodedX509Certificate, parseX5c, X509Certificate, X509ModuleConfig, X509Service } from '../x509'
 import { legacyTrustedCertificatesToTrustedIssuers } from '../x509/utils/convertLegacyTrustedCertificates'
@@ -656,11 +656,10 @@ export class SdJwtVcService {
       throw new SdJwtVcError(`Unable to fetch status list JWT from '${uri}'. Only https urls are supported.`)
     }
 
-    const response = await agentContext.config.fetch(uri, {
+    const response = await fetchStatusListResponse(agentContext, uri, {
       headers: {
         Accept: 'application/statuslist+jwt',
       },
-      maxResponseBytes: agentContext.resolve(TokenStatusListModuleConfig).maxStatusListBytes,
     })
 
     if (!response.ok) {

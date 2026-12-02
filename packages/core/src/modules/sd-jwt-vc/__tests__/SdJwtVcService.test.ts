@@ -27,7 +27,7 @@ import { decodeSdJwtSync, getClaimsSync, Jwt, SDJwt } from '@sd-jwt/core'
 import { SDJwtVcInstance } from '@sd-jwt/sd-jwt-vc'
 import { randomUUID } from 'crypto'
 import nock from 'nock'
-import { type Mock, vi } from 'vitest'
+import { type Mock, onTestFinished, vi } from 'vitest'
 import { transformSeedToPrivateJwk } from '../../../../../askar/src'
 import { getAgentOptions, mockProperty } from '../../../../tests'
 import { PublicJwk } from '../../kms'
@@ -1638,6 +1638,35 @@ describe('SdJwtVcService', () => {
         isValid: false,
         sdJwtVc: expect.any(Object),
         error: expect.objectContaining({ message: expect.stringMatching(/too large|exceeded limit/) }),
+      })
+    })
+
+    test('Verify sd-jwt-vc with status where the status list cannot be fetched names the uri and the reason', async () => {
+      const sdJwtVcService = agent.dependencyManager.resolve(SdJwtVcService)
+
+      // How Node's fetch fails when the host doesn't resolve
+      const fetchSpy = vi
+        .spyOn(agent.context.config, 'fetch')
+        .mockRejectedValueOnce(new TypeError('fetch failed', { cause: new Error('getaddrinfo ENOTFOUND example.com') }))
+      onTestFinished(() => fetchSpy.mockRestore())
+
+      const presentation = await sdJwtVcService.present(agent.context, {
+        sdJwtVc: withHolderKey(simpleSdJwtVcWithStatus),
+        presentationFrame: {},
+      })
+
+      const verificationResult = await sdJwtVcService.verify(agent.context, {
+        sdJwtVc: presentation,
+      })
+
+      expect(verificationResult).toEqual({
+        isValid: false,
+        sdJwtVc: expect.any(Object),
+        error: expect.objectContaining({
+          message: expect.stringContaining(
+            "Failed to fetch status list from 'https://example.com/status-list': fetch failed (getaddrinfo ENOTFOUND example.com)"
+          ),
+        }),
       })
     })
 
