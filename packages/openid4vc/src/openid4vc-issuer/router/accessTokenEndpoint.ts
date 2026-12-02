@@ -9,6 +9,7 @@ import {
   refreshTokenGrantIdentifier,
 } from '@openid4vc/oauth2'
 import type { NextFunction, Response, Router } from 'express'
+import { getCredentialConfigurationsSupportedForScopes, getOfferedCredentials } from '../../shared'
 import {
   getRequestContext,
   sendJsonResponse,
@@ -20,6 +21,10 @@ import { OpenId4VcIssuanceSessionState } from '../OpenId4VcIssuanceSessionState'
 import type { OpenId4VcIssuerModuleConfig } from '../OpenId4VcIssuerModuleConfig'
 import { OpenId4VcIssuerService } from '../OpenId4VcIssuerService'
 import { OpenId4VcIssuanceSessionRecord, OpenId4VcIssuanceSessionRepository } from '../repository'
+import {
+  getCredentialConfigurationsForAuthorizationDetails,
+  parseOpenIdCredentialAuthorizationDetails,
+} from '../util/authorizationDetails'
 import { getOpenId4VciVersion } from '../util/openId4VciVersion'
 import { getClientAttestationToVerify } from '../util/walletAttestation'
 import type { OpenId4VcIssuanceRequest } from './requestContext'
@@ -328,6 +333,48 @@ export function handleTokenRequest(config: OpenId4VcIssuerModuleConfig) {
         }
       }
 
+      const offeredCredentialConfigurations = getOfferedCredentials(
+        issuanceSession.credentialOfferPayload.credential_configuration_ids,
+        issuerMetadata.credentialIssuer.credential_configurations_supported
+      )
+      const authorizedCredentialConfigurations = issuanceSession.credentialAuthorizationDetails
+        ? getOfferedCredentials(
+            issuanceSession.credentialAuthorizationDetails.map((detail) => detail.credentialConfigurationId),
+            offeredCredentialConfigurations
+          )
+        : grant.grantType === preAuthorizedCodeGrantIdentifier ||
+            (grant.grantType === refreshTokenGrantIdentifier && parsedRefreshToken?.preAuthorizedCode)
+          ? offeredCredentialConfigurations
+          : getCredentialConfigurationsSupportedForScopes(
+              offeredCredentialConfigurations,
+              issuanceSession.authorization?.scopes ?? []
+            )
+      const requestedAuthorizationDetails = parseOpenIdCredentialAuthorizationDetails(
+        accessTokenRequest.authorization_details,
+        issuerMetadata,
+        authorizedCredentialConfigurations
+      )
+      if (requestedAuthorizationDetails) {
+        const requestedCredentialConfigurations = getCredentialConfigurationsForAuthorizationDetails(
+          requestedAuthorizationDetails,
+          authorizedCredentialConfigurations
+        )
+        if (!issuanceSession.credentialAuthorizationDetails) {
+          if (grant.grantType === refreshTokenGrantIdentifier) {
+            throw new Oauth2ServerErrorResponseError({
+              error: 'invalid_authorization_details',
+              error_description: "'authorization_details' cannot be added using a refresh token",
+            })
+          }
+          issuanceSession.credentialAuthorizationDetails = Object.keys(requestedCredentialConfigurations).map(
+            (credentialConfigurationId) => ({
+              credentialConfigurationId,
+              credentialIdentifier: utils.uuid(),
+            })
+          )
+        }
+      }
+
       // Do not update the session state if the grant type is refresh token. This
       // avoids the session state going "backwards".
       if (grant.grantType !== refreshTokenGrantIdentifier) {
@@ -384,11 +431,18 @@ export function handleTokenRequest(config: OpenId4VcIssuerModuleConfig) {
               : parsedRefreshToken?.preAuthorizedCode,
           issuer_state: issuanceSession.authorization?.issuerState,
         },
+        additionalAccessTokenResponsePayload: issuanceSession.credentialAuthorizationDetails
+          ? {
+              authorization_details: issuanceSession.credentialAuthorizationDetails.map((detail) => ({
+                type: 'openid_credential',
+                credential_configuration_id: detail.credentialConfigurationId,
+                credential_identifiers: [detail.credentialIdentifier],
+              })),
+            }
+          : undefined,
         // We generate a random subject for each access token and bind the issuance session to this.
         subject,
-
         refreshToken,
-
         cNonce: nonce?.cNonce,
         cNonceExpiresIn: nonce?.cNonceExpiresInSeconds,
       })

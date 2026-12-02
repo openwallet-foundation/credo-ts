@@ -18,6 +18,11 @@ import type { OpenId4VcDpopRequirement, OpenId4VciVersion } from '../OpenId4VcIs
 
 export type OpenId4VcIssuanceSessionRecordTags = RecordTags<OpenId4VcIssuanceSessionRecord>
 
+export interface OpenId4VcIssuanceSessionCredentialAuthorizationDetail {
+  credentialConfigurationId: string
+  credentialIdentifier: string
+}
+
 export interface OpenId4VcIssuanceSessionDpop {
   /**
    * Controls when DPoP is required for the issuance session.
@@ -283,6 +288,8 @@ export interface OpenId4VcIssuanceSessionRecordProps {
   // Transaction data for deferred credential issuances
   transactions?: OpenId4VcIssuanceSessionRecordTransaction[]
 
+  credentialAuthorizationDetails?: OpenId4VcIssuanceSessionCredentialAuthorizationDetail[]
+
   /**
    * Identity chaining enables doing another OAuth2 authentication flow as part
    * of the OpenID4VCI authorization flow. This allows leveraging the advanced OAuth2
@@ -357,6 +364,14 @@ const openId4VcIssuanceSessionRecordEncodingSchema = createRecordEncodingSchema(
       })
     )
     .nullish(),
+  credentialAuthorizationDetails: z
+    .array(
+      z.object({
+        credentialConfigurationId: z.string(),
+        credentialIdentifier: z.string(),
+      })
+    )
+    .nullish(),
   preAuthorizedCode: z.string().nullish(),
   userPin: z.string().nullish(),
   failedTxCodeAttempts: z.number().nullish(),
@@ -411,6 +426,11 @@ export class OpenId4VcIssuanceSessionRecord extends BaseRecord<DefaultOpenId4VcI
    * The credential transactions for deferred credentials.
    */
   public transactions: OpenId4VcIssuanceSessionRecordTransaction[] = []
+
+  /**
+   * Credential datasets granted through authorization details.
+   */
+  public credentialAuthorizationDetails?: OpenId4VcIssuanceSessionCredentialAuthorizationDetail[]
 
   /**
    * Pre authorized code used for the issuance session. Only used when a pre-authorized credential
@@ -530,6 +550,7 @@ export class OpenId4VcIssuanceSessionRecord extends BaseRecord<DefaultOpenId4VcI
       this.generateRefreshTokens = props.generateRefreshTokens
       this.errorMessage = props.errorMessage
       this.transactions = props.transactions ?? []
+      this.credentialAuthorizationDetails = props.credentialAuthorizationDetails
       this.openId4VciVersion = props.openId4VciVersion
     }
   }

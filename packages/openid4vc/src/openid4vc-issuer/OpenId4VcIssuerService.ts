@@ -659,11 +659,23 @@ export class OpenId4VcIssuerService {
 
     const { parsedCredentialRequest } = options
     const { credentialRequest, credentialIdentifier, format } = parsedCredentialRequest
+    const credentialAuthorizationDetail = credentialIdentifier
+      ? issuanceSession.credentialAuthorizationDetails?.find(
+          (detail) => detail.credentialIdentifier === credentialIdentifier
+        )
+      : undefined
 
-    if (credentialIdentifier) {
+    if (credentialIdentifier && !credentialAuthorizationDetail) {
+      throw new Oauth2ServerErrorResponseError({
+        error: Oauth2ErrorCodes.UnknownCredentialIdentifier,
+        error_description: `Credential identifier '${credentialIdentifier}' is unknown`,
+      })
+    }
+
+    if (issuanceSession.credentialAuthorizationDetails && !credentialIdentifier) {
       throw new Oauth2ServerErrorResponseError({
         error: Oauth2ErrorCodes.InvalidCredentialRequest,
-        error_description: `Using unsupported 'credential_identifier'`,
+        error_description: "'credential_identifier' is required for this issuance session",
       })
     }
 
@@ -685,8 +697,14 @@ export class OpenId4VcIssuerService {
       issuanceSession,
       issuerMetadata,
       requestFormat: format,
-      credentialConfigurations:
-        parsedCredentialRequest.credentialConfiguration && parsedCredentialRequest.credentialConfigurationId
+      credentialConfigurations: credentialAuthorizationDetail
+        ? {
+            [credentialAuthorizationDetail.credentialConfigurationId]:
+              issuerMetadata.credentialIssuer.credential_configurations_supported[
+                credentialAuthorizationDetail.credentialConfigurationId
+              ],
+          }
+        : parsedCredentialRequest.credentialConfiguration && parsedCredentialRequest.credentialConfigurationId
           ? {
               [parsedCredentialRequest.credentialConfigurationId]: parsedCredentialRequest.credentialConfiguration,
             }
@@ -701,7 +719,6 @@ export class OpenId4VcIssuerService {
       credentialConfiguration,
       credentialConfigurationId,
     })
-
     const mapper =
       options.credentialRequestToCredentialMapper ?? this.openId4VcIssuerConfig.credentialRequestToCredentialMapper
 
@@ -750,6 +767,7 @@ export class OpenId4VcIssuerService {
       // Matching credential configuration
       credentialConfiguration,
       credentialConfigurationId,
+      credentialIdentifier,
 
       // Authorization
       authorization: options.authorization,
@@ -818,11 +836,9 @@ export class OpenId4VcIssuerService {
       credentialResponseJwt = immediateResult.credentialResponseJwt
 
       issuanceSession.issuedCredentials.push(credentialConfigurationId)
-      const newState =
-        issuanceSession.issuedCredentials.length >=
-        issuanceSession.credentialOfferPayload.credential_configuration_ids.length
-          ? OpenId4VcIssuanceSessionState.Completed
-          : OpenId4VcIssuanceSessionState.CredentialsPartiallyIssued
+      const newState = this.hasIssuedAllAuthorizedCredentialConfigurations(issuanceSession)
+        ? OpenId4VcIssuanceSessionState.Completed
+        : OpenId4VcIssuanceSessionState.CredentialsPartiallyIssued
       await this.updateState(agentContext, issuanceSession, newState)
     }
 
@@ -959,11 +975,9 @@ export class OpenId4VcIssuerService {
       )
 
       // Determine new state
-      const newState =
-        issuanceSession.issuedCredentials.length >=
-        issuanceSession.credentialOfferPayload.credential_configuration_ids.length
-          ? OpenId4VcIssuanceSessionState.Completed
-          : OpenId4VcIssuanceSessionState.CredentialsPartiallyIssued
+      const newState = this.hasIssuedAllAuthorizedCredentialConfigurations(issuanceSession)
+        ? OpenId4VcIssuanceSessionState.Completed
+        : OpenId4VcIssuanceSessionState.CredentialsPartiallyIssued
 
       await this.updateState(agentContext, issuanceSession, newState)
     }
@@ -1645,7 +1659,8 @@ export class OpenId4VcIssuerService {
         config.dpopSigningAlgValuesSupported ??
         agentContext.resolve(Kms.KeyManagementApi).supportedJwaSignatureAlgorithms({ operation: 'verify' }),
       authorization_response_iss_parameter_supported: true,
-    } satisfies AuthorizationServerMetadata
+      authorization_details_types_supported: ['openid_credential'],
+    } satisfies AuthorizationServerMetadata & { authorization_details_types_supported: string[] }
 
     return {
       originalDraftVersion: Openid4vciVersion.V1,
@@ -2272,6 +2287,16 @@ export class OpenId4VcIssuerService {
     return requestedScopes.flatMap((scope) => scopesMapping[scope])
   }
 
+  private hasIssuedAllAuthorizedCredentialConfigurations(issuanceSession: OpenId4VcIssuanceSessionRecord) {
+    const authorizedCredentialConfigurationIds =
+      issuanceSession.credentialAuthorizationDetails?.map((detail) => detail.credentialConfigurationId) ??
+      issuanceSession.credentialOfferPayload.credential_configuration_ids
+
+    return authorizedCredentialConfigurationIds.every((credentialConfigurationId) =>
+      issuanceSession.issuedCredentials.includes(credentialConfigurationId)
+    )
+  }
+
   private getCredentialConfigurationsForRequest(options: {
     issuerMetadata: OpenId4VciMetadata
     issuanceSession: OpenId4VcIssuanceSessionRecord
@@ -2333,6 +2358,17 @@ export class OpenId4VcIssuerService {
         error_description:
           'Credential request does not match any credential configurations from credential offer that have not been issued yet',
       })
+    }
+
+    // Credential identifiers are the authorization grant, so they do not require a matching scope.
+    if (issuanceSession.credentialAuthorizationDetails) {
+      const [credentialConfigurationId, credentialConfiguration] = Object.entries(
+        configurationsMatchingRequestAndOfferNotIssued
+      )[0]
+      return {
+        credentialConfigurationId,
+        credentialConfiguration,
+      }
     }
 
     // For pre-auth we allow all ids from the offer

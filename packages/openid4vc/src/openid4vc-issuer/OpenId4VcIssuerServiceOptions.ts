@@ -58,6 +58,11 @@ export type OpenId4VciVersion = 'v1.draft11-14' | 'v1.draft15' | 'v1'
 
 export type OpenId4VcDpopRequirement = boolean | 'atTokenEndpoint'
 
+export interface OpenId4VciAuthorizationDetail {
+  type: 'openid_credential'
+  credentialConfigurationId: string
+}
+
 export interface OpenId4VciPreAuthorizedCodeFlowConfig {
   preAuthorizedCode?: string
 
@@ -266,15 +271,15 @@ export type OpenId4VciGetVerificationSession = (options: {
   issuanceSession: OpenId4VcIssuanceSessionRecord
 
   /**
-   * The credential configurations for which authorization has been requested based on the **scope**
-   * values. It doesn't mean the wallet will request all credentials to be issued.
+   * The credential configurations for which authorization has been requested through **scope**
+   * values and/or `authorization_details`. It doesn't mean the wallet will request all credentials
+   * to be issued.
    */
   requestedCredentialConfigurations: OpenId4VciCredentialConfigurationsSupportedWithFormats
 
   /**
-   * The scopes which were requested and are also present in the credential configurations supported
-   * that were offered. It will match with the scope values in the `requestedCredentialConfiguration`
-   * parameter
+   * The requested scopes that also appear in the offered credential configurations. This is empty
+   * when the wallet only uses `authorization_details`.
    */
   scopes: string[]
 }) => Promise<
@@ -449,15 +454,19 @@ interface OpenId4VciGetDynamicIssuanceSessionOptionsBase {
   clientId?: string
 
   /**
-   * The scopes which were requested and are also present in the credential configurations
-   * supported by the issuer. It matches with the scope values in the
-   * `requestedCredentialConfigurations` parameter.
+   * The requested scopes that also appear in the issuer's supported credential configurations.
+   * This is empty when the wallet only uses `authorization_details`.
    */
   requestedScopes: string[]
 
   /**
-   * The credential configurations for which issuance has been requested based on the **scope**
-   * values. It doesn't mean the wallet will request all credentials to be issued.
+   * Authorization details requested by the wallet.
+   */
+  requestedAuthorizationDetails?: OpenId4VciAuthorizationDetail[]
+
+  /**
+   * The credential configurations requested through **scope** values and/or `authorization_details`.
+   * It doesn't mean the wallet will request all credentials to be issued.
    */
   requestedCredentialConfigurations: OpenId4VciCredentialConfigurationsSupportedWithFormats
 }
@@ -567,8 +576,9 @@ export type OpenId4VciGetChainedAuthorizationRequestParameters = (options: {
   issuanceSession: OpenId4VcIssuanceSessionRecord
 
   /**
-   * The credential configurations for which authorization has been requested based on the **scope**
-   * values. It doesn't mean the wallet will request all credentials to be issued.
+   * The credential configurations for which authorization has been requested through **scope**
+   * values and/or `authorization_details`. It doesn't mean the wallet will request all credentials
+   * to be issued.
    */
   requestedCredentialConfigurations: OpenId4VciCredentialConfigurationsSupportedWithFormats
 
@@ -663,18 +673,21 @@ export interface OpenId4VciCredentialRequestToCredentialMapperOptions {
   holderBinding: VerifiedOpenId4VcCredentialHolderBinding
 
   /**
-   * The credential configurations supported entry from the issuer metadata
-   * that was offered and matches the incoming request.
-   *
-   * If multiple offered configuration match the request (which is possible pre-draft 15)
-   * the first configuration that has not been issued yet will be passed.
+   * The credential configuration supported entry from the issuer metadata that was offered and
+   * matches the incoming request.
    */
   credentialConfiguration: OpenId4VciCredentialConfigurationSupportedWithFormats
 
   /**
-   * The ids of the credential configuration that was offered and matches the request.
+   * The id of the credential configuration that was offered and matches the request.
    */
   credentialConfigurationId: string
+
+  /**
+   * The identifier of the credential dataset requested by the wallet, when authorization details
+   * were used.
+   */
+  credentialIdentifier?: string
 }
 
 export type OpenId4VciCredentialRequestToCredentialMapper = (
