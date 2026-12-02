@@ -26,7 +26,7 @@ import { AuthorizationFlow, Openid4vciClient } from '@openid4vc/openid4vci'
 import express, { type Express } from 'express'
 import { InMemoryWalletModule } from '../../../tests/InMemoryWalletModule'
 import { setupNockToExpress } from '../../../tests/nockToExpress'
-import { trustDids } from '../../core/tests'
+import { addTrustedCertificates, trustDids } from '../../core/tests'
 import { TenantsModule } from '../../tenants/src'
 import { TenantSessionCoordinator } from '../../tenants/src/context/TenantSessionCoordinator'
 import type { OpenId4VcIssuerModuleConfigOptions, OpenId4VciIssuerInfo, OpenId4VciSignMdocCredentials } from '../src'
@@ -179,9 +179,16 @@ describe('OpenId4Vc', () => {
         openid4vc: new OpenId4VcModule(),
         inMemory: new InMemoryWalletModule(),
         tenants: new TenantsModule(),
-        x509: new X509Module({
-          trustedCertificates: [
-            `-----BEGIN CERTIFICATE-----
+      },
+      '96213c3d7fc8d4d6754c7a0fd969598e',
+      global.fetch,
+      {
+        getTrustedIssuersForVerification: trustDids(issuer1.did),
+        trustedIssuers: [
+          {
+            method: 'x509',
+            issuance: [
+              `-----BEGIN CERTIFICATE-----
 MIIBdTCCARugAwIBAgIUHsSmbGuWAVZVXjqoidqAVClGx4YwCgYIKoZIzj0EAwIw
 GzEZMBcGA1UEAwwQR2VybWFuIFJlZ2lzdHJhcjAeFw0yNTAzMzAxOTU4NTFaFw0y
 NjAzMzAxOTU4NTFaMBsxGTAXBgNVBAMMEEdlcm1hbiBSZWdpc3RyYXIwWTATBgcq
@@ -191,12 +198,10 @@ EzARgg9mdW5rZS13YWxsZXQuZGUwHQYDVR0OBBYEFMxnKLkGifbTKrxbGXcFXK6R
 FQd3MAoGCCqGSM49BAMCA0gAMEUCIQD4RiLJeuVDrEHSvkPiPfBvMxAXRC6PuExo
 pUGCFdfNLQIgHGSa5u5ZqUtCrnMiaEageO71rjzBlov0YUH4+6ELioY=
 -----END CERTIFICATE-----`,
-          ],
-        }),
-      },
-      '96213c3d7fc8d4d6754c7a0fd969598e',
-      global.fetch,
-      { getTrustedIssuersForVerification: trustDids(issuer1.did) }
+            ],
+          },
+        ],
+      }
     )) as unknown as typeof holder
     holder1 = await createTenantForAgent(holder.agent, 'hTenant1')
 
@@ -268,7 +273,7 @@ pUGCFdfNLQIgHGSa5u5ZqUtCrnMiaEageO71rjzBlov0YUH4+6ELioY=
     })
     expect(unsignedMetadata.credentialIssuer.issuer_info).toEqual(issuerInfo)
 
-    holder.agent.x509.config.addTrustedCertificate(certificate)
+    addTrustedCertificates(holder.agent.config, certificate)
     const metadata = await holder.agent.openid4vc.holder.resolveIssuerMetadata(
       `${issuanceBaseUrl}/${created.issuerId}`,
       {
@@ -795,7 +800,7 @@ pUGCFdfNLQIgHGSa5u5ZqUtCrnMiaEageO71rjzBlov0YUH4+6ELioY=
     })
 
     const holderTenant1 = await holder.agent.modules.tenants.getTenantAgent({ tenantId: holder1.tenantId })
-    holderTenant1.x509.config.setTrustedCertificates([issuerCertificate.toString('pem')])
+    holderTenant1.config.setTrustedIssuers([{ method: 'x509', issuance: [issuerCertificate.toString('pem')] }])
 
     const resolvedCredentialOffer1 = await holderTenant1.openid4vc.holder.resolveCredentialOffer(credentialOffer1)
 

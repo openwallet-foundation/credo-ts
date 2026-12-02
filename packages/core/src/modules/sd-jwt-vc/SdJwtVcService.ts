@@ -16,7 +16,6 @@ import { getStatusListSignerKeyPurposeOptions } from '../token-status-list/asser
 import { TokenStatusListModuleConfig } from '../token-status-list/TokenStatusListModuleConfig'
 import { ClaimFormat } from '../vc/index'
 import { type EncodedX509Certificate, parseX5c, X509Certificate, X509Service } from '../x509'
-import { legacyTrustedCertificatesToTrustedIssuers } from '../x509/utils/convertLegacyTrustedCertificates'
 import { decodeRawSignedSdJwtVcPayload, decodeSdJwtVc, sdJwtVcHasher } from './decodeSdJwtVc'
 import { SdJwtVcRecord, SdJwtVcRepository } from './repository'
 import { SdJwtVcError } from './SdJwtVcError'
@@ -280,8 +279,7 @@ export class SdJwtVcService {
       keyBinding,
       requiredClaimKeys,
       fetchTypeMetadata,
-      trustedCertificates,
-      trustedIssuers: _trustedIssuers,
+      trustedIssuers,
       disableStatusValidation,
       verifyCredentialStatus,
       now,
@@ -289,11 +287,6 @@ export class SdJwtVcService {
     const decodedSdJwtVc = typeof options.sdJwtVc === 'string' ? undefined : options.sdJwtVc
     const compactSdJwtVc = typeof options.sdJwtVc === 'string' ? options.sdJwtVc : options.sdJwtVc.compact
     let returnSdJwtVc: SdJwtVc<Header, Payload>
-
-    let trustedIssuers = _trustedIssuers
-    if (trustedCertificates) {
-      trustedIssuers = [...(trustedIssuers ?? []), ...legacyTrustedCertificatesToTrustedIssuers(trustedCertificates)]
-    }
 
     try {
       returnSdJwtVc = decodedSdJwtVc

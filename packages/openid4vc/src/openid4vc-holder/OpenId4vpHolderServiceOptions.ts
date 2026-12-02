@@ -4,8 +4,7 @@ import type {
   DifPexCredentialsForRequest,
   DifPexInputDescriptorToCredentials,
   DifPresentationExchangeDefinition,
-  EncodedX509Certificate,
-  X509Certificate,
+  TrustedIssuer,
 } from '@credo-ts/core'
 import type { Openid4vpAuthorizationRequestError, ResolvedOpenid4vpAuthorizationRequest } from '@openid4vc/openid4vp'
 import type { OpenId4VpAuthorizationRequestPayload } from '../shared'
@@ -14,7 +13,11 @@ import type { OpenId4VpAuthorizationRequestPayload } from '../shared'
 export type ParsedTransactionDataEntry = NonNullable<ResolvedOpenid4vpAuthorizationRequest['transactionData']>[number]
 
 export interface ResolveOpenId4VpAuthorizationRequestOptions {
-  trustedCertificates?: Array<EncodedX509Certificate | X509Certificate>
+  /**
+   * Trusted issuers to verify the signer of a signed authorization request against, instead of the
+   * `getTrustedIssuersForVerification` callback and the `trustedIssuers` of the agent config.
+   */
+  trustedIssuers?: TrustedIssuer[]
   origin?: string
 }
 

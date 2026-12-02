@@ -94,7 +94,7 @@ const verify = async (vector: Vector) => {
   return agent.dependencyManager.resolve(SdJwtVcService).verify(agent.context, {
     sdJwtVc: vector.presentation,
     keyBinding: { audience: settings.audience, nonce: settings.nonce },
-    trustedCertificates: settings.trust_anchors_pem,
+    trustedIssuers: [{ method: 'x509', issuance: settings.trust_anchors_pem }],
     now: new Date(settings.now * 1000),
   })
 }

@@ -24,6 +24,7 @@ import express, { type Express } from 'express'
 import { Agent as UndiciAgent } from 'undici'
 import { afterAll, beforeAll, describe, expect, test } from 'vitest'
 import { InMemoryWalletModule } from '../../../../tests/InMemoryWalletModule'
+import { addTrustedCertificates } from '../../../core/tests'
 import { OpenId4VcModule, type OpenId4VcVerifierModuleConfigOptions, type OpenId4VcVerifierRecord } from '../../src'
 import type { AgentType } from '../utils'
 import { createAgentFromModules } from '../utils'
@@ -265,7 +266,7 @@ describe('OIDF - oid4vp-1final-verifier-haip-test-plan', () => {
         subjectAlternativeName: { name: [{ type: 'dns', value: PUBLIC_HOSTNAME }] },
       },
     })
-    verifier.agent.x509.config.addTrustedCertificate(caCertificate)
+    addTrustedCertificates(verifier.agent.config, caCertificate)
 
     // The conformance suite signs the presented mdoc with its own built-in mDL
     // document signer (a self-signed `certification.openid.net` cert that rotates

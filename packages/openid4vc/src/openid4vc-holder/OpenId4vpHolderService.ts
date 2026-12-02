@@ -4,10 +4,9 @@ import type {
   DifPexInputDescriptorToCredentials,
   DifPresentationExchangeDefinition,
   DifPresentationExchangeSubmission,
-  EncodedX509Certificate,
   HashName,
   MdocSessionTranscriptOptions,
-  X509Certificate,
+  TrustedIssuer,
 } from '@credo-ts/core'
 import {
   ClaimFormat,
@@ -58,12 +57,12 @@ export class OpenId4VpHolderService {
   private getOpenid4vpClient(
     agentContext: AgentContext,
     options?: {
-      trustedCertificates?: Array<EncodedX509Certificate | X509Certificate>
+      trustedIssuers?: TrustedIssuer[]
       isVerifyOpenId4VpAuthorizationRequest?: boolean
     }
   ) {
     const callbacks = getOid4vcCallbacks(agentContext, {
-      trustedCertificates: options?.trustedCertificates,
+      trustedIssuers: options?.trustedIssuers,
       isVerifyOpenId4VpAuthorizationRequest: options?.isVerifyOpenId4VpAuthorizationRequest,
     })
     return new Openid4vpClient({ callbacks })
@@ -167,7 +166,7 @@ export class OpenId4VpHolderService {
     options?: ResolveOpenId4VpAuthorizationRequestOptions
   ): Promise<OpenId4VpResolvedAuthorizationRequest> {
     const openid4vpClient = this.getOpenid4vpClient(agentContext, {
-      trustedCertificates: options?.trustedCertificates,
+      trustedIssuers: options?.trustedIssuers,
       isVerifyOpenId4VpAuthorizationRequest: true,
     })
     const { params } = openid4vpClient.parseOpenid4vpAuthorizationRequest({ authorizationRequest })

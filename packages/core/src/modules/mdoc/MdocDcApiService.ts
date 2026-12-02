@@ -16,7 +16,7 @@ import {
 import { AgentContext } from '../../agent'
 import { EventEmitter } from '../../agent/EventEmitter'
 import { TrustedIssuerContext } from '../../agent/TrustedIssuerContext'
-import type { VerificationTypeMdocReaderAuth } from '../../agent/TrustedIssuersForVerification'
+import type { TrustedIssuerX509, VerificationTypeMdocReaderAuth } from '../../agent/TrustedIssuersForVerification'
 import { getMdocContext } from '../../crypto/contexts/mdocContext'
 import { injectable } from '../../plugins'
 import { mapNonEmptyArray } from '../../types'
@@ -27,7 +27,7 @@ import {
   useInstanceFromCredentialRecord,
 } from '../../utils/credentialUse'
 import { KeyManagementApi, type KmsJwkPublicAsymmetric, PublicJwk } from '../kms'
-import { type EncodedX509Certificate, X509Certificate, X509Service } from '../x509'
+import { X509Certificate, X509Service } from '../x509'
 import { Mdoc } from './Mdoc'
 import { MdocDeviceResponse } from './MdocDeviceResponse'
 import {
@@ -238,9 +238,8 @@ export class MdocDcApiService {
         const {
           documents: [{ trustedIssuanceChain }],
         } = await documentResponse.verify(agentContext, {
-          trustedCertificates:
-            options.trustedCertificates ??
-            (await this.getTrustedCertificatesForMdoc(agentContext, mdoc, verificationSession)),
+          trustedIssuers:
+            options.trustedIssuers ?? (await this.getTrustedIssuersForMdoc(agentContext, mdoc, verificationSession)),
           sessionTranscriptOptions,
           now: options.now,
         })
@@ -287,13 +286,13 @@ export class MdocDcApiService {
   }
 
   /**
-   * Resolve the trusted certificates for a single mdoc in a device response.
+   * Resolve the trusted issuers for a single mdoc in a device response.
    *
    * Resolved by {@link TrustedIssuerContext.getTrustedIssuersForVerification}, like the other credential
    * verification paths. The callback receives the certificate chain of the mdoc being verified, so trust can be
    * decided per document.
    */
-  private async getTrustedCertificatesForMdoc(
+  private async getTrustedIssuersForMdoc(
     agentContext: AgentContext,
     mdoc: Mdoc,
     verificationSession: MdocVerificationSessionRecord
@@ -319,8 +318,8 @@ export class MdocDcApiService {
   /**
    * Assert the reader certificate chain of a single doc request is trusted.
    *
-   * Same resolution as the issuer trust in {@link MdocDcApiService.getTrustedCertificatesForMdoc}, with the
-   * certificates passed to `resolveRequest` taking precedence.
+   * Same resolution as the issuer trust in {@link MdocDcApiService.getTrustedIssuersForMdoc}, with the
+   * trusted readers passed to `resolveRequest` taking precedence.
    *
    * As everywhere else x509 signers are verified, resolving nothing is not a reason to continue
    * without establishing trust: the reader certificate chain is signed by the reader itself, so
@@ -333,12 +332,12 @@ export class MdocDcApiService {
     options: {
       certificateChain: X509Certificate[]
       verification: VerificationTypeMdocReaderAuth
-      trustedReaderCertificates?: Array<EncodedX509Certificate | X509Certificate>
+      trustedReaders?: TrustedIssuerX509[]
       now?: Date
     }
   ) {
-    const trustedCertificates =
-      options.trustedReaderCertificates ??
+    const trustedCertificates = (
+      options.trustedReaders ??
       (
         await TrustedIssuerContext.getTrustedIssuersForVerification(agentContext, {
           signer: {
@@ -347,7 +346,8 @@ export class MdocDcApiService {
           },
           verification: options.verification,
         })
-      )?.trustedIssuers.flatMap(({ issuance }) => issuance)
+      )?.trustedIssuers
+    )?.flatMap(({ issuance }) => issuance)
 
     if (!trustedCertificates) {
       throw new MdocError('No trusted certificates found. Cannot verify reader authentication.')
@@ -460,7 +460,7 @@ export class MdocDcApiService {
             docType: docRequest.docType,
             nameSpaces,
           },
-          trustedReaderCertificates: options.trustedReaderCertificates,
+          trustedReaders: options.trustedReaders,
           now: options.now,
         })
       }

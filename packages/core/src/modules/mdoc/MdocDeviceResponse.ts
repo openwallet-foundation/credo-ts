@@ -314,7 +314,7 @@ export class MdocDeviceResponse {
       category: 'DOCUMENT_FORMAT',
     })
 
-    const trustedCertificates = convertMdocTrustedCertificates(agentContext, options.trustedCertificates ?? [])
+    const trustedCertificates = convertMdocTrustedCertificates(agentContext, options.trustedIssuers ?? [])
 
     const verificationResult = await this.deviceResponse
       .verify(

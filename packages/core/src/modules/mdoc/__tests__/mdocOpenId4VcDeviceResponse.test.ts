@@ -230,7 +230,7 @@ describe('mdoc device-response openid4vp test', () => {
       const mdocDeviceResponse = MdocDeviceResponse.fromBase64Url(deviceResponse)
       await expect(
         mdocDeviceResponse.verify(agent.context, {
-          trustedCertificates: [ISSUER_CERTIFICATE_P256],
+          trustedIssuers: [{ method: 'x509', issuance: [ISSUER_CERTIFICATE_P256] }],
           sessionTranscriptOptions: {
             type: 'openId4VpDraft18',
             clientId,
@@ -248,7 +248,7 @@ describe('mdoc device-response openid4vp test', () => {
       const mdocDeviceResponse = MdocDeviceResponse.fromBase64Url(deviceResponse)
       await expect(
         mdocDeviceResponse.verify(agent.context, {
-          trustedCertificates: [ISSUER_CERTIFICATE_P256],
+          trustedIssuers: [{ method: 'x509', issuance: [ISSUER_CERTIFICATE_P256] }],
           sessionTranscriptOptions: {
             type: 'openId4VpDraft18',
             clientId,
@@ -277,7 +277,7 @@ describe('mdoc device-response openid4vp test', () => {
           try {
             const mdocDeviceResponse = MdocDeviceResponse.fromBase64Url(deviceResponse)
             await mdocDeviceResponse.verify(agent.context, {
-              trustedCertificates: [ISSUER_CERTIFICATE_P256],
+              trustedIssuers: [{ method: 'x509', issuance: [ISSUER_CERTIFICATE_P256] }],
               sessionTranscriptOptions: {
                 type: 'openId4VpDraft18',
                 clientId: values.clientId,
@@ -421,7 +421,7 @@ describe('mdoc device-response openid4vp test', () => {
 
       expect(parsedDocument.alg).toBe('EdDSA')
       await MdocDeviceResponse.fromBase64Url(result.encoded).verify(agent.context, {
-        trustedCertificates: [issuerCertificate.toString('pem')],
+        trustedIssuers: [{ method: 'x509', issuance: [issuerCertificate.toString('pem')] }],
         sessionTranscriptOptions: {
           type: 'openId4VpDraft18',
           clientId,

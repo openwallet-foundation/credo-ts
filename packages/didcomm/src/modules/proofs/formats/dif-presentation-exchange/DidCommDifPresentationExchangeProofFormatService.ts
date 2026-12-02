@@ -314,7 +314,8 @@ export class DidCommDifPresentationExchangeProofFormatService
                 didCommProofExchangeRecord: proofRecord,
                 credential: verification.credential,
               },
-            }
+            },
+            { fallbackToConfig: false }
           )
         )?.trustedIssuers
 

@@ -177,7 +177,7 @@ describe('mdoc DC API (ISO 18013-7 Annex C)', () => {
       verificationSessionId: verificationSession.id,
       response,
       origin,
-      trustedCertificates: [issuerCertificatePem],
+      trustedIssuers: [{ method: 'x509', issuance: [issuerCertificatePem] }],
     })
 
     // The HPKE recipient key and the device key are found by their public key, so neither carries a kid
@@ -242,7 +242,7 @@ describe('mdoc DC API (ISO 18013-7 Annex C)', () => {
         verificationSessionId: verificationSession.id,
         response,
         origin,
-        trustedCertificates: [issuerCertificatePem],
+        trustedIssuers: [{ method: 'x509', issuance: [issuerCertificatePem] }],
       })
     const results = await Promise.allSettled([verify(), verify()])
 
@@ -286,7 +286,7 @@ describe('mdoc DC API (ISO 18013-7 Annex C)', () => {
         verificationSessionId,
         response,
         origin,
-        trustedCertificates: [issuerCertificatePem],
+        trustedIssuers: [{ method: 'x509', issuance: [issuerCertificatePem] }],
       })
 
       await expect(verification).rejects.toThrow(MdocDeviceRequestNotSatisfiedError)
@@ -312,7 +312,7 @@ describe('mdoc DC API (ISO 18013-7 Annex C)', () => {
         verificationSessionId,
         response,
         origin,
-        trustedCertificates: [issuerCertificatePem],
+        trustedIssuers: [{ method: 'x509', issuance: [issuerCertificatePem] }],
       })
 
       expect(result.verificationSession.state).toBe(MdocVerificationSessionState.ResponseVerified)
@@ -388,7 +388,7 @@ describe('mdoc DC API (ISO 18013-7 Annex C)', () => {
         verificationSessionId: verificationSession.id,
         response,
         origin,
-        trustedCertificates: [issuerCertificatePem],
+        trustedIssuers: [{ method: 'x509', issuance: [issuerCertificatePem] }],
       })
 
       expect(result.deviceResponse.issuerClaims).toEqual({ [docType]: { [nameSpace]: { family_name: 'Doe' } } })
@@ -417,7 +417,7 @@ describe('mdoc DC API (ISO 18013-7 Annex C)', () => {
         verificationSessionId: verificationSession.id,
         response,
         origin,
-        trustedCertificates: [issuerCertificatePem],
+        trustedIssuers: [{ method: 'x509', issuance: [issuerCertificatePem] }],
       })
 
       await expect(verification).rejects.toThrow(MdocDeviceRequestNotSatisfiedError)
@@ -458,7 +458,7 @@ describe('mdoc DC API (ISO 18013-7 Annex C)', () => {
         verificationSessionId: verificationSession.id,
         response: await agent.mdoc.createDcApiResponse(selected),
         origin,
-        trustedCertificates: [issuerCertificatePem],
+        trustedIssuers: [{ method: 'x509', issuance: [issuerCertificatePem] }],
       })
       expect(result.deviceRequestMatch.success).toBe(true)
     })
@@ -490,7 +490,7 @@ describe('mdoc DC API (ISO 18013-7 Annex C)', () => {
         verificationSessionId: verificationSession.id,
         response,
         origin,
-        trustedCertificates: [issuerCertificatePem],
+        trustedIssuers: [{ method: 'x509', issuance: [issuerCertificatePem] }],
       })
 
       expect(result.verificationSession.state).toBe(MdocVerificationSessionState.ResponseVerified)
@@ -525,7 +525,7 @@ describe('mdoc DC API (ISO 18013-7 Annex C)', () => {
         verificationSessionId: verificationSession.id,
         response,
         origin,
-        trustedCertificates: [issuerCertificatePem],
+        trustedIssuers: [{ method: 'x509', issuance: [issuerCertificatePem] }],
       })
 
       await expect(verification).rejects.toThrow(MdocDeviceRequestNotSatisfiedError)
@@ -559,7 +559,7 @@ describe('mdoc DC API (ISO 18013-7 Annex C)', () => {
         verificationSessionId: verificationSession.id,
         response,
         origin,
-        trustedCertificates: [issuerCertificatePem],
+        trustedIssuers: [{ method: 'x509', issuance: [issuerCertificatePem] }],
       })
 
       await expect(verification).rejects.toThrow(MdocDeviceRequestNotSatisfiedError)
@@ -640,7 +640,7 @@ describe('mdoc DC API (ISO 18013-7 Annex C)', () => {
         verificationSessionId: verificationSession.id,
         response,
         origin,
-        trustedCertificates: [issuerCertificatePem],
+        trustedIssuers: [{ method: 'x509', issuance: [issuerCertificatePem] }],
       })
 
       expect(result.deviceRequestMatch).toMatchObject({
@@ -668,7 +668,7 @@ describe('mdoc DC API (ISO 18013-7 Annex C)', () => {
         verificationSessionId: verificationSession.id,
         response: await agent.mdoc.createDcApiResponse(selected),
         origin,
-        trustedCertificates: [issuerCertificatePem],
+        trustedIssuers: [{ method: 'x509', issuance: [issuerCertificatePem] }],
       })
 
       expect(result.deviceRequestMatch).toMatchObject({
@@ -704,7 +704,7 @@ describe('mdoc DC API (ISO 18013-7 Annex C)', () => {
         verificationSessionId: verificationSession.id,
         response,
         origin,
-        trustedCertificates: [issuerCertificatePem],
+        trustedIssuers: [{ method: 'x509', issuance: [issuerCertificatePem] }],
       })
 
       // One document, disclosing the elements of both doc requests
@@ -743,7 +743,7 @@ describe('mdoc DC API (ISO 18013-7 Annex C)', () => {
         verificationSessionId: verificationSession.id,
         response: await agent.mdoc.createDcApiResponse(selected),
         origin,
-        trustedCertificates: [issuerCertificatePem],
+        trustedIssuers: [{ method: 'x509', issuance: [issuerCertificatePem] }],
       })
 
       expect(result.deviceResponse.deviceResponse.documents).toHaveLength(2)
@@ -779,7 +779,7 @@ describe('mdoc DC API (ISO 18013-7 Annex C)', () => {
           verificationSessionId: verificationSession.id,
           response,
           origin,
-          trustedCertificates: [issuerCertificatePem],
+          trustedIssuers: [{ method: 'x509', issuance: [issuerCertificatePem] }],
         })
       ).rejects.toThrow(MdocDeviceRequestNotSatisfiedError)
     })
@@ -854,7 +854,7 @@ describe('mdoc DC API (ISO 18013-7 Annex C)', () => {
         verificationSessionId: verificationSession.id,
         response,
         origin,
-        trustedCertificates: [issuerCertificatePem],
+        trustedIssuers: [{ method: 'x509', issuance: [issuerCertificatePem] }],
       })
 
       expect(result.deviceResponse.issuerClaims).toEqual({
@@ -928,7 +928,7 @@ describe('mdoc DC API (ISO 18013-7 Annex C)', () => {
           verificationSessionId: verificationSession.id,
           response,
           origin,
-          trustedCertificates: [keyIdentifiedIssuerCertificate.toString('pem')],
+          trustedIssuers: [{ method: 'x509', issuance: [keyIdentifiedIssuerCertificate.toString('pem')] }],
         })
 
         expect(matchedDocRequests(result.deviceRequestMatch)[0].validDocuments[0]).toMatchObject({
@@ -963,7 +963,7 @@ describe('mdoc DC API (ISO 18013-7 Annex C)', () => {
             verificationSessionId: verificationSession.id,
             response,
             origin,
-            trustedCertificates: [keyIdentifiedIssuerCertificate.toString('pem')],
+            trustedIssuers: [{ method: 'x509', issuance: [keyIdentifiedIssuerCertificate.toString('pem')] }],
           })
         ).rejects.toThrow(MdocDeviceRequestNotSatisfiedError)
       })
@@ -1057,7 +1057,7 @@ describe('mdoc DC API (ISO 18013-7 Annex C)', () => {
         verificationSessionId: verificationSession.id,
         response,
         origin,
-        trustedCertificates: [issuerCertificatePem],
+        trustedIssuers: [{ method: 'x509', issuance: [issuerCertificatePem] }],
       })
 
       expect(result.deviceResponse.deviceClaims).toEqual({
@@ -1092,7 +1092,7 @@ describe('mdoc DC API (ISO 18013-7 Annex C)', () => {
         verificationSessionId: verificationSession.id,
         response,
         origin,
-        trustedCertificates: [issuerCertificatePem],
+        trustedIssuers: [{ method: 'x509', issuance: [issuerCertificatePem] }],
       })
 
       expect(matchedDocRequests(result.deviceRequestMatch)[0].validDocuments[0].claims.validClaims[0]).toMatchObject({
@@ -1125,7 +1125,7 @@ describe('mdoc DC API (ISO 18013-7 Annex C)', () => {
         verificationSessionId: verificationSession.id,
         response: await agent.mdoc.createDcApiResponse(selected),
         origin,
-        trustedCertificates: [issuerCertificatePem],
+        trustedIssuers: [{ method: 'x509', issuance: [issuerCertificatePem] }],
       })
 
       expect(result.verificationSession.state).toBe(MdocVerificationSessionState.ResponseVerified)
@@ -1169,7 +1169,7 @@ describe('mdoc DC API (ISO 18013-7 Annex C)', () => {
       verificationSessionId: verificationSession.id,
       response,
       origin,
-      trustedCertificates: [issuerCertificatePem],
+      trustedIssuers: [{ method: 'x509', issuance: [issuerCertificatePem] }],
     })
 
     await expect(agent.kms.getPublicKey({ keyId: verificationSession.sessionKey.keyId })).resolves.toBeDefined()
@@ -1191,7 +1191,7 @@ describe('mdoc DC API (ISO 18013-7 Annex C)', () => {
         verificationSessionId: verificationSession.id,
         response,
         origin,
-        trustedCertificates: [issuerCertificatePem],
+        trustedIssuers: [{ method: 'x509', issuance: [issuerCertificatePem] }],
       })
     ).rejects.toThrow()
 
@@ -1213,7 +1213,7 @@ describe('mdoc DC API (ISO 18013-7 Annex C)', () => {
         verificationSessionId: verificationSession.id,
         response,
         origin: 'https://other.example.com',
-        trustedCertificates: [issuerCertificatePem],
+        trustedIssuers: [{ method: 'x509', issuance: [issuerCertificatePem] }],
       })
     ).rejects.toThrow()
 
@@ -1238,7 +1238,7 @@ describe('mdoc DC API (ISO 18013-7 Annex C)', () => {
         verificationSessionId: verificationSession.id,
         response,
         origin,
-        trustedCertificates: [issuerCertificatePem],
+        trustedIssuers: [{ method: 'x509', issuance: [issuerCertificatePem] }],
       })
     ).rejects.toThrow(MdocVerificationSessionExpiredError)
   })
@@ -1345,7 +1345,7 @@ describe('mdoc DC API (ISO 18013-7 Annex C)', () => {
     const resolved = await agent.mdoc.resolveDcApiRequest({
       request,
       origin,
-      trustedReaderCertificates: [readerCertificate],
+      trustedReaders: [{ method: 'x509', issuance: [readerCertificate] }],
     })
 
     expect(resolved.docRequests[0].readerAuth?.certificateChain).toHaveLength(1)
@@ -1359,7 +1359,7 @@ describe('mdoc DC API (ISO 18013-7 Annex C)', () => {
       verificationSessionId: verificationSession.id,
       response,
       origin,
-      trustedCertificates: [issuerCertificatePem],
+      trustedIssuers: [{ method: 'x509', issuance: [issuerCertificatePem] }],
     })
 
     expect(result.deviceResponse.issuerClaims).toEqual({
@@ -1381,7 +1381,7 @@ describe('mdoc DC API (ISO 18013-7 Annex C)', () => {
 
     afterEach(() => {
       agent.config.setTrustedIssuersForVerification(undefined)
-      agent.x509.config.setTrustedCertificates(undefined)
+      agent.config.setTrustedIssuers(undefined)
     })
 
     const createReaderAuthSession = () =>
@@ -1421,10 +1421,10 @@ describe('mdoc DC API (ISO 18013-7 Annex C)', () => {
       })
     })
 
-    test('falls back to the statically configured trusted certificates', async () => {
+    test('falls back to the trusted issuers of the agent config', async () => {
       const { request } = await createReaderAuthSession()
 
-      agent.x509.config.setTrustedCertificates([readerCertificate.toString('pem')])
+      agent.config.setTrustedIssuers([{ method: 'x509', issuance: [readerCertificate.toString('pem')] }])
 
       const resolved = await agent.mdoc.resolveDcApiRequest({ request, origin })
 
@@ -1491,7 +1491,7 @@ describe('mdoc DC API (ISO 18013-7 Annex C)', () => {
 
     afterEach(() => {
       agent.config.setTrustedIssuersForVerification(undefined)
-      agent.x509.config.setTrustedCertificates(undefined)
+      agent.config.setTrustedIssuers(undefined)
     })
 
     test('calls getTrustedIssuersForVerification with the certificate chain of the mdoc and the verification session', async () => {
@@ -1531,10 +1531,10 @@ describe('mdoc DC API (ISO 18013-7 Annex C)', () => {
       })
     })
 
-    test('falls back to the statically configured trusted certificates', async () => {
+    test('falls back to the trusted issuers of the agent config', async () => {
       const { verificationSessionId, response } = await createResponse()
 
-      agent.x509.config.setTrustedCertificates([issuerCertificatePem])
+      agent.config.setTrustedIssuers([{ method: 'x509', issuance: [issuerCertificatePem] }])
 
       const result = await agent.mdoc.verifyDcApiResponse({ verificationSessionId, response, origin })
 

@@ -1,14 +1,16 @@
 import { generateKeyPairSync } from 'node:crypto'
 import type { AgentContext, KeyDidCreateOptions } from '@credo-ts/core'
-import { Agent, DidKey, JwtPayload, Kms, utils, X509ModuleConfig } from '@credo-ts/core'
+import { Agent, DidKey, JwtPayload, Kms, utils } from '@credo-ts/core'
 import type { Jwk, JwtSigner } from '@openid4vc/oauth2'
-import { decodeJwt } from '@openid4vc/oauth2'
+import { decodeJwt, verifyClientAttestationJwt } from '@openid4vc/oauth2'
+import { verifyKeyAttestationJwt } from '@openid4vc/openid4vci'
 import { InMemoryWalletModule } from '../../../../../tests/InMemoryWalletModule'
 import { agentDependencies } from '../../../../node/src'
 import { OpenId4VcModule } from '../../OpenId4VcModule'
 import { OpenId4VcIssuanceSessionState } from '../../openid4vc-issuer/OpenId4VcIssuanceSessionState'
 import { OpenId4VcIssuanceSessionRecord } from '../../openid4vc-issuer/repository'
 import {
+  getOid4vcCallbacks,
   getOid4vcDecryptJweCallback,
   getOid4vcEncryptJweCallback,
   getOid4vcJwtSignCallback,
@@ -112,9 +114,8 @@ describe('getOid4vcJwtVerifyCallback', () => {
   })
 
   afterEach(() => {
-    const x509ModuleConfig = agent.context.dependencyManager.resolve(X509ModuleConfig)
     agent.context.config.setTrustedIssuersForVerification(undefined)
-    x509ModuleConfig.setTrustedCertificates(undefined)
+    agent.context.config.setTrustedIssuers(undefined)
   })
 
   describe('did signer', () => {
@@ -258,6 +259,20 @@ describe('getOid4vcJwtVerifyCallback', () => {
       await expect(verify(jwt)).rejects.toThrow('Signer jwk is not trusted. Unable to verify signature.')
     })
 
+    test('does not call the trusted issuers callback when trusted issuers are provided', async () => {
+      const jwt = await createJwt(agent.context, { typ: 'key-attestation+jwt', signer: jwkSigner })
+      const getTrustedIssuersForVerification = vi.fn().mockResolvedValue({ trustedIssuers: [] })
+      agent.context.config.setTrustedIssuersForVerification(getTrustedIssuersForVerification)
+
+      const result = await getOid4vcJwtVerifyCallback(agent.context, {
+        issuanceSession,
+        trustedIssuers: [{ method: 'jwk', issuance: jwkSignerKey.toJson() }],
+      })(jwt.signer, { compact: jwt.compact, header: jwt.header, payload: jwt.payload })
+
+      expect(result).toEqual(expect.objectContaining({ verified: true }))
+      expect(getTrustedIssuersForVerification).not.toHaveBeenCalled()
+    })
+
     test('is rejected when an empty trusted issuers array is returned', async () => {
       const jwt = await createJwt(agent.context, { typ: 'openidvci-issuer-metadata+jwt', signer: jwkSigner })
       agent.context.config.setTrustedIssuersForVerification(async () => ({ trustedIssuers: [] }))
@@ -291,6 +306,33 @@ describe('getOid4vcJwtVerifyCallback', () => {
     )
   })
 
+  // The sender chooses the typ, so oid4vc-ts must reject a typ that skips the signer check where an attestation is expected
+  test.each([
+    ['key attestation', 'did'],
+    ['key attestation', 'jwk'],
+    ['client attestation', 'did'],
+    ['client attestation', 'jwk'],
+  ] as const)('a %s signed with a %s and typ dpop+jwt is rejected by oid4vc-ts', async (attestation, signerMethod) => {
+    const getTrustedIssuersForVerification = vi.fn()
+    agent.context.config.setTrustedIssuersForVerification(getTrustedIssuersForVerification)
+    const jwt = await createJwt(agent.context, {
+      typ: 'dpop+jwt',
+      signer: signerMethod === 'did' ? didSigner : jwkSigner,
+    })
+    const callbacks = getOid4vcCallbacks(agent.context, { issuanceSession })
+
+    await expect(
+      attestation === 'key attestation'
+        ? verifyKeyAttestationJwt({ keyAttestationJwt: jwt.compact, callbacks })
+        : verifyClientAttestationJwt({ clientAttestationJwt: jwt.compact, callbacks })
+    ).rejects.toThrow(
+      attestation === 'key attestation'
+        ? "Expected typ 'key-attestation+jwt'"
+        : "Expected typ 'oauth-client-attestation+jwt'"
+    )
+    expect(getTrustedIssuersForVerification).not.toHaveBeenCalled()
+  })
+
   describe('x5c signer', () => {
     test('is accepted when its certificate is returned as a trusted issuer', async () => {
       const jwt = await createJwt(agent.context, { typ: 'key-attestation+jwt', signer: x5cSigner })
@@ -301,9 +343,9 @@ describe('getOid4vcJwtVerifyCallback', () => {
       await expect(verify(jwt)).resolves.toEqual(expect.objectContaining({ verified: true }))
     })
 
-    test('falls back to the globally configured trusted certificates', async () => {
+    test('falls back to the trusted issuers of the agent config', async () => {
       const jwt = await createJwt(agent.context, { typ: 'key-attestation+jwt', signer: x5cSigner })
-      agent.context.dependencyManager.resolve(X509ModuleConfig).setTrustedCertificates([certificatePem])
+      agent.context.config.setTrustedIssuers([{ method: 'x509', issuance: [certificatePem] }])
 
       await expect(verify(jwt)).resolves.toEqual(expect.objectContaining({ verified: true }))
     })
@@ -312,19 +354,17 @@ describe('getOid4vcJwtVerifyCallback', () => {
       const jwt = await createJwt(agent.context, { typ: 'key-attestation+jwt', signer: x5cSigner })
       agent.context.config.setTrustedIssuersForVerification(async () => ({ trustedIssuers: [] }))
 
-      await expect(verify(jwt)).rejects.toThrow(
-        "trustedCertificates is required when the JWS protected header contains an 'x5c' property."
-      )
+      await expect(verify(jwt)).rejects.toThrow('No trusted certificate was found while validating the X.509 chain')
     })
 
-    test('does not call the trusted issuers callback when trusted certificates are provided', async () => {
+    test('does not call the trusted issuers callback when trusted issuers are provided', async () => {
       const jwt = await createJwt(agent.context, { typ: 'key-attestation+jwt', signer: x5cSigner })
       const getTrustedIssuersForVerification = vi.fn().mockResolvedValue({ trustedIssuers: [] })
       agent.context.config.setTrustedIssuersForVerification(getTrustedIssuersForVerification)
 
       const result = await getOid4vcJwtVerifyCallback(agent.context, {
         issuanceSession,
-        trustedCertificates: [certificatePem],
+        trustedIssuers: [{ method: 'x509', issuance: [certificatePem] }],
       })(jwt.signer, { compact: jwt.compact, header: jwt.header, payload: jwt.payload })
 
       expect(result).toEqual(expect.objectContaining({ verified: true }))

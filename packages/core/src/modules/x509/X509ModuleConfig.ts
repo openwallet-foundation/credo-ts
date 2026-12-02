@@ -1,5 +1,4 @@
 import { defaultX509ParseOptions } from './utils/parseOptions'
-import { X509Certificate } from './X509Certificate'
 import { X509Error } from './X509Error'
 import type { X509ParseOptions } from './X509ServiceOptions'
 import {
@@ -8,18 +7,7 @@ import {
   type X509RevocationCheckOptionsWithDefaults,
 } from './X509ValidationOptions'
 
-export type X509VerificationTrustedCertificates = {
-  issuance: Array<string | X509Certificate>
-  status?: Array<string | X509Certificate>
-}
-
 export interface X509ModuleConfigOptions {
-  /**
-   *
-   * Array of trusted base64-encoded certificate strings in the DER-format.
-   */
-  trustedCertificates?: Array<string | X509Certificate>
-
   /**
    * Configuration for certificate revocation checking. Options that are not set use
    * {@link defaultX509RevocationCheckOptions}: `SoftFail` (do not fail on network error) for the
@@ -57,16 +45,12 @@ export interface X509ModuleConfigOptions {
 }
 
 export class X509ModuleConfig {
-  #trustedCertificates?: X509Certificate[]
   #revocationCheck?: X509RevocationCheckOptions
   #parseOptions: X509ParseOptions
   #parsedCertificateCacheLimit: number
 
   public constructor(options?: X509ModuleConfigOptions) {
-    // NOTE: must be set before the trusted certificates are parsed below
     this.#parseOptions = options?.parseOptions ?? defaultX509ParseOptions
-
-    this.setTrustedCertificates(options?.trustedCertificates)
     if (options?.revocationCheck) {
       this.#revocationCheck = options.revocationCheck
     }
@@ -91,10 +75,6 @@ export class X509ModuleConfig {
     this.#parsedCertificateCacheLimit = limit
   }
 
-  public get trustedCertificates(): X509Certificate[] | undefined {
-    return this.#trustedCertificates && [...this.#trustedCertificates]
-  }
-
   public get revocationCheck(): X509RevocationCheckOptionsWithDefaults {
     return withX509RevocationCheckDefaults(this.#revocationCheck)
   }
@@ -112,27 +92,5 @@ export class X509ModuleConfig {
    */
   public setParseOptions(options?: X509ParseOptions) {
     this.#parseOptions = options ?? defaultX509ParseOptions
-  }
-
-  public setTrustedCertificates(trustedCertificates?: Array<string | X509Certificate>) {
-    const certificateInstances = trustedCertificates?.map((trustedCertificate) =>
-      typeof trustedCertificate === 'string'
-        ? X509Certificate.fromEncodedCertificate(trustedCertificate, this.#parseOptions)
-        : trustedCertificate
-    )
-    this.#trustedCertificates = trustedCertificates?.length ? certificateInstances : undefined
-  }
-
-  public addTrustedCertificate(trustedCertificate: string | X509Certificate) {
-    const certificateInstance =
-      typeof trustedCertificate === 'string'
-        ? X509Certificate.fromEncodedCertificate(trustedCertificate, this.#parseOptions)
-        : trustedCertificate
-
-    if (!this.#trustedCertificates) {
-      this.#trustedCertificates = []
-    }
-
-    this.#trustedCertificates.push(certificateInstance)
   }
 }

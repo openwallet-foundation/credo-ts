@@ -1268,15 +1268,19 @@ export class OpenId4VpVerifierService {
               : ({ method: 'did', didUrl: issuer.didUrl } as const)
 
           trustedIssuers = (
-            await TrustedIssuerContext.getTrustedIssuersForVerification(agentContext, {
-              signer,
-              verification: {
-                type: 'openId4VpCredential',
-                credential: sdJwtVc,
-                openId4VcVerificationSessionRecord: options.verificationSession,
-                dcql: options.dcql,
-              } satisfies OpenId4VcVerificationTypes,
-            })
+            await TrustedIssuerContext.getTrustedIssuersForVerification(
+              agentContext,
+              {
+                signer,
+                verification: {
+                  type: 'openId4VpCredential',
+                  credential: sdJwtVc,
+                  openId4VcVerificationSessionRecord: options.verificationSession,
+                  dcql: options.dcql,
+                } satisfies OpenId4VcVerificationTypes,
+              },
+              { fallbackToConfig: false }
+            )
           )?.trustedIssuers
         }
 
@@ -1309,7 +1313,7 @@ export class OpenId4VpVerifierService {
             X509Service.parseCertificate(agentContext, { encodedCertificate: cert })
           )
 
-          const trustedCertificates =
+          const trustedIssuers =
             (
               await TrustedIssuerContext.getTrustedIssuersForVerification(agentContext, {
                 signer: {
@@ -1370,7 +1374,7 @@ export class OpenId4VpVerifierService {
 
           await documentResponse.verify(agentContext, {
             sessionTranscriptOptions,
-            trustedCertificates,
+            trustedIssuers,
           })
         }
         // TODO: extract transaction data hashes once https://github.com/openid/OpenID4VP/pull/330 is resolved
@@ -1452,15 +1456,19 @@ export class OpenId4VpVerifierService {
   ): GetTrustedIssuersForCredential {
     return async ({ signer, verification }) =>
       (
-        await TrustedIssuerContext.getTrustedIssuersForVerification(agentContext, {
-          signer,
-          verification: {
-            type: 'openId4VpCredential',
-            credential: verification.credential,
-            openId4VcVerificationSessionRecord: verificationSession,
-            dcql,
-          } satisfies OpenId4VcVerificationTypes,
-        })
+        await TrustedIssuerContext.getTrustedIssuersForVerification(
+          agentContext,
+          {
+            signer,
+            verification: {
+              type: 'openId4VpCredential',
+              credential: verification.credential,
+              openId4VcVerificationSessionRecord: verificationSession,
+              dcql,
+            } satisfies OpenId4VcVerificationTypes,
+          },
+          { fallbackToConfig: false }
+        )
       )?.trustedIssuers
   }
 

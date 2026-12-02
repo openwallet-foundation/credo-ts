@@ -447,7 +447,7 @@ describe('OpenId4VcHolder', () => {
 
     afterEach(() => {
       nock.cleanAll()
-      holder.x509.config.setTrustedCertificates(undefined)
+      holder.config.setTrustedIssuers(undefined)
       holder.config.setTrustedIssuersForVerification(getTrustedIssuersForVerification)
     })
 
@@ -597,7 +597,7 @@ describe('OpenId4VcHolder', () => {
         ),
         issuer: 'C=NL',
       })
-      holder.x509.config.setTrustedCertificates([issuerCertificate])
+      holder.config.setTrustedIssuers([{ method: 'x509', issuance: [issuerCertificate] }])
 
       const deviceKey = Kms.PublicJwk.fromPublicJwk(
         (await holder.kms.createKey({ type: { kty: 'EC', crv: 'P-256' } })).publicJwk

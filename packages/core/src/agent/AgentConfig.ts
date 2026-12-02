@@ -1,9 +1,11 @@
 import { DEFAULT_SKEW_TIME } from '../crypto/jose/jwt/JwtPayload'
 import type { Logger } from '../logger'
 import { ConsoleLogger, LogLevel } from '../logger'
+import { X509Certificate } from '../modules/x509/X509Certificate'
 import type { InitConfig } from '../types'
 import { type FetchLimits, fetchWithTimeout } from '../utils/fetch'
 import type { AgentDependencies } from './AgentDependencies'
+import type { TrustedIssuer } from './TrustedIssuersForVerification'
 
 export class AgentConfig {
   private initConfig: InitConfig
@@ -11,6 +13,7 @@ export class AgentConfig {
   public readonly agentDependencies: AgentDependencies
   #agentDependencies: AgentDependencies
   #getTrustedIssuersForVerification?: InitConfig['getTrustedIssuersForVerification']
+  #trustedIssuers?: TrustedIssuer[]
 
   public constructor(initConfig: InitConfig, agentDependencies: AgentDependencies) {
     this.initConfig = initConfig
@@ -22,6 +25,7 @@ export class AgentConfig {
     if (initConfig?.getTrustedIssuersForVerification) {
       this.setTrustedIssuersForVerification(initConfig.getTrustedIssuersForVerification)
     }
+    this.setTrustedIssuers(initConfig.trustedIssuers)
   }
 
   public get allowInsecureHttpUrls() {
@@ -58,8 +62,39 @@ export class AgentConfig {
     return this.#getTrustedIssuersForVerification
   }
 
+  /**
+   * Tenants share this config, so this changes the callback for the root agent and all tenants. Use the
+   * `agentContext` passed to the callback to resolve trusted issuers per tenant.
+   */
   public setTrustedIssuersForVerification(fn: InitConfig['getTrustedIssuersForVerification']) {
     this.#getTrustedIssuersForVerification = fn
+  }
+
+  public get trustedIssuers() {
+    return this.#trustedIssuers
+  }
+
+  /**
+   * Tenants share this config, so this changes the trusted issuers for the root agent and all tenants. Use the
+   * `getTrustedIssuersForVerification` callback to trust issuers per tenant.
+   */
+  public setTrustedIssuers(trustedIssuers?: TrustedIssuer[]) {
+    const parse = (certificate: string | X509Certificate) =>
+      typeof certificate === 'string' ? X509Certificate.fromEncodedCertificate(certificate) : certificate
+
+    // Parsed once here, so a verification does not parse the certificates again
+    this.#trustedIssuers = trustedIssuers?.map((trustedIssuer) =>
+      trustedIssuer.method === 'x509'
+        ? { ...trustedIssuer, issuance: trustedIssuer.issuance.map(parse), status: trustedIssuer.status?.map(parse) }
+        : trustedIssuer
+    )
+  }
+
+  /**
+   * Like {@link setTrustedIssuers}, this changes the trusted issuers for the root agent and all tenants.
+   */
+  public addTrustedIssuer(trustedIssuer: TrustedIssuer) {
+    this.setTrustedIssuers([...(this.#trustedIssuers ?? []), trustedIssuer])
   }
 
   public toJSON() {

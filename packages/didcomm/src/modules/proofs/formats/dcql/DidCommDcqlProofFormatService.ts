@@ -10,6 +10,9 @@ import type {
   DidPurpose,
   JsonValue,
   SdJwtVc,
+  TrustedIssuer,
+  TrustedIssuerDid,
+  VerificationSigner,
 } from '@credo-ts/core'
 import {
   areEquivalentDidPeer4Forms,
@@ -28,6 +31,7 @@ import {
   JwtPayload,
   Kms,
   parseDid,
+  parseX5c,
   SdJwtVcApi,
   TrustedIssuerContext,
   TypedArrayEncoder,
@@ -39,6 +43,7 @@ import {
   W3cV2SdJwtVerifiablePresentation,
 } from '@credo-ts/core'
 import type { DidCommMessage } from '../../../../DidCommMessage'
+import type { DidCommVerificationTypes } from '../../../../DidCommTrustedIssuersVerificationTypes'
 import { DidCommAttachment, DidCommAttachmentData } from '../../../../decorators/attachment/DidCommAttachment'
 import { DidCommDocumentService } from '../../../../services'
 import type { DidCommConnectionRecord } from '../../../connections'
@@ -343,7 +348,7 @@ export class DidCommDcqlProofFormatService implements DidCommProofFormatService<
 
   public async processPresentation(
     agentContext: AgentContext,
-    { requestAttachment, attachment }: DidCommProofFormatProcessPresentationOptions
+    { requestAttachment, attachment, proofRecord }: DidCommProofFormatProcessPresentationOptions
   ): Promise<boolean> {
     const request = this.parseRequest(agentContext, requestAttachment)
     const { vp_token: vpToken } = attachment.getDataAsJson<Partial<DcqlPresentationAttachment>>()
@@ -379,7 +384,7 @@ export class DidCommDcqlProofFormatService implements DidCommProofFormatService<
       const verified: Array<SdJwtVc | W3cV2SdJwtVerifiablePresentation> = []
       for (const entry of entries) {
         try {
-          verified.push(await this.verifyPresentation(agentContext, credentialQuery, entry, request))
+          verified.push(await this.verifyPresentation(agentContext, proofRecord, credentialQuery, entry, request))
         } catch (error) {
           if (error instanceof WrongNonceOrAudienceError) throw error
           discarded.push(`${credentialQuery.id}: ${error.message}`)
@@ -739,6 +744,7 @@ export class DidCommDcqlProofFormatService implements DidCommProofFormatService<
 
   private async verifyPresentation(
     agentContext: AgentContext,
+    proofRecord: DidCommProofExchangeRecord,
     credentialQuery: DcqlCredentialQuery,
     presentation: unknown,
     request: ParsedDcqlRequest
@@ -748,10 +754,10 @@ export class DidCommDcqlProofFormatService implements DidCommProofFormatService<
     }
 
     if (credentialQuery.format === 'dc+sd-jwt') {
-      return this.verifySdJwtDc(agentContext, credentialQuery, presentation, request)
+      return this.verifySdJwtDc(agentContext, proofRecord, credentialQuery, presentation, request)
     }
     if (credentialQuery.format === 'vc+sd-jwt') {
-      return this.verifyW3cV2SdJwt(agentContext, credentialQuery, presentation, request)
+      return this.verifyW3cV2SdJwt(agentContext, proofRecord, credentialQuery, presentation, request)
     }
 
     throw new CredoError(`Credential Query format '${credentialQuery.format}' is not supported`)
@@ -759,6 +765,7 @@ export class DidCommDcqlProofFormatService implements DidCommProofFormatService<
 
   private async verifySdJwtDc(
     agentContext: AgentContext,
+    proofRecord: DidCommProofExchangeRecord,
     credentialQuery: DcqlCredentialQuery,
     presentation: string,
     request: ParsedDcqlRequest
@@ -771,9 +778,17 @@ export class DidCommDcqlProofFormatService implements DidCommProofFormatService<
     if (typeof sdJwtVc.payload.iss === 'string' && sdJwtVc.payload.iss.startsWith('did:') && sdJwtVc.header.x5c) {
       throw new CredoError("dc+sd-jwt with a DID 'iss' must not have an 'x5c' header")
     }
-    // sdJwtVcApi.verify decides x5c trust, with a fallback to the deprecated X509ModuleConfig certificates
+    let trustedIssuers: TrustedIssuer[] | undefined
     if (sdJwtVc.issuer.method === 'did') {
-      await this.assertTrustedIssuer(agentContext, sdJwtVc.issuer.didUrl, sdJwtVc)
+      trustedIssuers = await this.assertTrustedIssuer(agentContext, proofRecord, sdJwtVc.issuer.didUrl, sdJwtVc)
+    } else if (sdJwtVc.issuer.method === 'x5c') {
+      // sdJwtVcApi.verify validates the certificate chain against these
+      trustedIssuers = await this.getTrustedIssuers(
+        agentContext,
+        proofRecord,
+        { method: 'x509', certificateChain: parseX5c(agentContext, sdJwtVc.issuer.x5c) },
+        sdJwtVc
+      )
     }
 
     const requireHolderBinding = credentialQuery.require_cryptographic_holder_binding !== false
@@ -796,6 +811,7 @@ export class DidCommDcqlProofFormatService implements DidCommProofFormatService<
       sdJwtVc: presentation,
       keyBinding:
         requireHolderBinding || sdJwtVc.kbJwt ? { audience: request.audience, nonce: request.nonce } : undefined,
+      trustedIssuers,
     })
     if (!result.isValid) {
       throw new CredoError(`dc+sd-jwt presentation is invalid: ${result.error.message}`, { cause: result.error })
@@ -829,6 +845,7 @@ export class DidCommDcqlProofFormatService implements DidCommProofFormatService<
   // `credentialStatus`. Its flat result also can't reject the whole response on a wrong `nonce` or `aud` (step 6).
   private async verifyW3cV2SdJwt(
     agentContext: AgentContext,
+    proofRecord: DidCommProofExchangeRecord,
     credentialQuery: DcqlCredentialQuery,
     presentation: string,
     request: ParsedDcqlRequest
@@ -840,7 +857,7 @@ export class DidCommDcqlProofFormatService implements DidCommProofFormatService<
     if (JsonEncoder.fromBase64Url(presentation.split('.')[0]).typ !== 'vp+sd-jwt') {
       // RFC 0882 counts the missing vp+sd-jwt nonce and aud of a bare credential as wrong values
       const credential = W3cV2SdJwtVerifiableCredential.fromCompact(presentation)
-      await this.assertTrustedIssuer(agentContext, credential.resolvedCredential.issuerId, credential)
+      await this.assertTrustedIssuer(agentContext, proofRecord, credential.resolvedCredential.issuerId, credential)
       throw new WrongNonceOrAudienceError(credentialQuery.id)
     }
 
@@ -855,7 +872,12 @@ export class DidCommDcqlProofFormatService implements DidCommProofFormatService<
     if (!(credential instanceof W3cV2SdJwtVerifiableCredential)) {
       throw new CredoError('vp+sd-jwt must envelope a vc+sd-jwt credential')
     }
-    await this.assertTrustedIssuer(agentContext, credential.resolvedCredential.issuerId, credential)
+    const trustedIssuers = await this.assertTrustedIssuer(
+      agentContext,
+      proofRecord,
+      credential.resolvedCredential.issuerId,
+      credential
+    )
 
     const { payload, prettyClaims, kbJwt } = verifiablePresentation.sdJwt
     if (payload.nonce !== request.nonce || payload.aud !== request.audience) {
@@ -894,7 +916,9 @@ export class DidCommDcqlProofFormatService implements DidCommProofFormatService<
     this.assertHolderBindingKid(verifiablePresentation, credential)
     await this.assertSignedWithCnfKey(agentContext, verifiablePresentation, credential)
 
-    const result = await agentContext.resolve(W3cV2CredentialService).verifyCredential(agentContext, { credential })
+    const result = await agentContext
+      .resolve(W3cV2CredentialService)
+      .verifyCredential(agentContext, { credential, trustedIssuers })
     if (!result.isValid) {
       const failed = Object.entries(result.validations)
         .filter(([, validation]) => validation && !validation.isValid)
@@ -911,15 +935,46 @@ export class DidCommDcqlProofFormatService implements DidCommProofFormatService<
     return verifiablePresentation
   }
 
+  /**
+   * Resolved with the proof exchange, so trust can depend on it. Returns `undefined` when the callback has no result
+   * for the proof exchange, after which trust is resolved with the core `credential` verification type.
+   */
+  private async getTrustedIssuers<Signer extends VerificationSigner>(
+    agentContext: AgentContext,
+    proofRecord: DidCommProofExchangeRecord,
+    signer: Signer,
+    credential: SdJwtVc | W3cV2SdJwtVerifiableCredential
+  ) {
+    return (
+      await TrustedIssuerContext.getTrustedIssuersForVerification<Signer, DidCommVerificationTypes>(
+        agentContext,
+        {
+          signer,
+          verification: { type: 'didCommProofCredential', didCommProofExchangeRecord: proofRecord, credential },
+        },
+        { fallbackToConfig: false }
+      )
+    )?.trustedIssuers
+  }
+
+  /**
+   * Returns the matched trusted issuer, for the verify call that follows. It would otherwise resolve trust again
+   * without the proof exchange.
+   */
   private async assertTrustedIssuer(
     agentContext: AgentContext,
+    proofRecord: DidCommProofExchangeRecord,
     didUrl: string,
     credential: SdJwtVc | W3cV2SdJwtVerifiableCredential
-  ): Promise<void> {
-    await TrustedIssuerContext.ensureTrustedSigner(agentContext, {
-      signer: { method: 'did', didUrl },
-      verification: { type: 'credential', credential },
-    })
+  ): Promise<TrustedIssuerDid[]> {
+    const signer = { method: 'did', didUrl } as const
+    const { trustedIssuer } = await TrustedIssuerContext.ensureTrustedSigner(
+      agentContext,
+      { signer, verification: { type: 'credential', credential } },
+      await this.getTrustedIssuers(agentContext, proofRecord, signer, credential)
+    )
+
+    return [trustedIssuer]
   }
 
   private assertHolderBindingKid(
@@ -946,6 +1001,7 @@ export class DidCommDcqlProofFormatService implements DidCommProofFormatService<
     const { isValid } = await agentContext.resolve(JwsService).verifyJws(agentContext, {
       jws: presentation.encoded.split('~')[0],
       jwsSigner: { method: 'jwk', jwk: await this.resolveCnfKey(agentContext, cnf) },
+      allowedJwsSignerMethods: ['jwk'],
     })
     if (!isValid) {
       throw new CredoError("vp+sd-jwt is not signed with the credential 'cnf' key")

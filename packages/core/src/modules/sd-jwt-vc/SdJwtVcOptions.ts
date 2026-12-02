@@ -2,7 +2,7 @@ import type { SdJwtVcPayload } from '@sd-jwt/sd-jwt-vc'
 import type { TrustedIssuer } from '../../agent/TrustedIssuersForVerification'
 import type { HashName } from '../../crypto'
 import { PublicJwk } from '../kms'
-import type { EncodedX509Certificate, X509Certificate, X509VerificationTrustedCertificates } from '../x509'
+import type { EncodedX509Certificate, X509Certificate } from '../x509'
 import { SdJwtVcRecord } from './repository'
 import type { SdJwtVc } from './SdJwtVcService'
 
@@ -188,13 +188,6 @@ export type SdJwtVcVerifyOptions = {
    * @default false
    */
   disableStatusValidation?: boolean
-
-  /**
-   * Trusted certificates for the verification.
-   *
-   * @deprecated use `trustedIssuers` instead.
-   */
-  trustedCertificates?: Array<EncodedX509Certificate | X509Certificate> | X509VerificationTrustedCertificates[]
 
   /**
    * Trusted issuers for the verification. Only entries whose `method` matches the credential signer

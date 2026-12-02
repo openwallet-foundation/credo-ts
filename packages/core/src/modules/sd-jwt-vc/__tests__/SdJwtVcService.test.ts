@@ -17,7 +17,6 @@ import {
   X509Certificate,
   X509ExtendedKeyUsage,
   X509KeyUsage,
-  X509ModuleConfig,
   X509Service,
   X509ValidationError,
 } from '@credo-ts/core'
@@ -28,7 +27,7 @@ import { randomUUID } from 'crypto'
 import nock from 'nock'
 import { type Mock, vi } from 'vitest'
 import { transformSeedToPrivateJwk } from '../../../../../askar/src'
-import { getAgentOptions, mockProperty, trustDids } from '../../../../tests'
+import { addTrustedCertificates, getAgentOptions, mockProperty, trustDids } from '../../../../tests'
 import { PublicJwk } from '../../kms'
 import { decodeSdJwtVc } from '../decodeSdJwtVc'
 import {
@@ -1520,8 +1519,7 @@ describe('SdJwtVcService', () => {
         },
       })
 
-      const x509ModuleConfig = agent.context.dependencyManager.resolve(X509ModuleConfig)
-      x509ModuleConfig.addTrustedCertificate(simpleX509.trustedCertificate)
+      addTrustedCertificates(agent.context.config, simpleX509.trustedCertificate)
 
       const verificationResult = await sdJwtVcService.verify(agent.context, {
         sdJwtVc: presentation,
@@ -1547,8 +1545,7 @@ describe('SdJwtVcService', () => {
         },
       })
 
-      const x509ModuleConfig = agent.context.dependencyManager.resolve(X509ModuleConfig)
-      x509ModuleConfig.addTrustedCertificate(simpleX509WithoutIss.trustedCertificate)
+      addTrustedCertificates(agent.context.config, simpleX509WithoutIss.trustedCertificate)
 
       const verificationResult = await sdJwtVcService.verify(agent.context, {
         sdJwtVc: presentation,
@@ -1581,8 +1578,7 @@ describe('SdJwtVcService', () => {
     })
 
     test('Verify x509 chain protected sd-jwt-vc', async () => {
-      const x509ModuleConfig = agent.context.dependencyManager.resolve(X509ModuleConfig)
-      x509ModuleConfig.addTrustedCertificate(funkeX509.trustedCertificate)
+      addTrustedCertificates(agent.context.config, funkeX509.trustedCertificate)
 
       Date.prototype.getTime = vi.fn(function () {
         return 1717498204 * 1000
@@ -1892,7 +1888,7 @@ describe('SdJwtVcService', () => {
 
       const verificationResult = await sdJwtVcService.verify(agent.context, {
         sdJwtVc,
-        trustedCertificates: [simpleX509.trustedCertificate],
+        trustedIssuers: [{ method: 'x509', issuance: [simpleX509.trustedCertificate] }],
       })
 
       expect(verificationResult).toEqual({
@@ -1960,7 +1956,7 @@ describe('SdJwtVcService', () => {
 
       const verificationResult = await sdJwtVcService.verify(agent.context, {
         sdJwtVc: compact,
-        trustedCertificates: [simpleX509.trustedCertificate],
+        trustedIssuers: [{ method: 'x509', issuance: [simpleX509.trustedCertificate] }],
       })
 
       expect(verificationResult).toEqual({
@@ -2030,9 +2026,8 @@ describe('SdJwtVcService', () => {
       })
 
     afterEach(() => {
-      const x509ModuleConfig = agent.context.dependencyManager.resolve(X509ModuleConfig)
       agent.context.config.setTrustedIssuersForVerification(trustDids(issuerDidUrl.split('#')[0]))
-      x509ModuleConfig.setTrustedCertificates(undefined)
+      agent.context.config.setTrustedIssuers(undefined)
     })
 
     test('did issuer is accepted when returned as a trusted issuer', async () => {
@@ -2114,10 +2109,10 @@ describe('SdJwtVcService', () => {
       expect(verificationResult.isValid).toBe(false)
     })
 
-    test('the generic callback takes precedence over the trusted certificates of the x509 module', async () => {
+    test('the generic callback takes precedence over the trusted issuers of the agent config', async () => {
       const presentation = await presentX509()
 
-      agent.context.dependencyManager.resolve(X509ModuleConfig).setTrustedCertificates([simpleX509.trustedCertificate])
+      agent.context.config.setTrustedIssuers([{ method: 'x509', issuance: [simpleX509.trustedCertificate] }])
       agent.context.config.setTrustedIssuersForVerification(async () => ({
         trustedIssuers: [{ method: 'x509', issuance: [funkeX509.trustedCertificate] }],
       }))
@@ -2149,12 +2144,10 @@ describe('SdJwtVcService', () => {
       }
     })
 
-    test('falls back to statically configured trusted certificates when no callback is set', async () => {
+    test('falls back to the trusted issuers of the agent config when no callback is set', async () => {
       const presentation = await presentX509()
-      const x509ModuleConfig = agent.context.dependencyManager.resolve(X509ModuleConfig)
 
-      // Neither callback configured: the static `trustedCertificates` list is the final fallback.
-      x509ModuleConfig.setTrustedCertificates([simpleX509.trustedCertificate])
+      agent.context.config.setTrustedIssuers([{ method: 'x509', issuance: [simpleX509.trustedCertificate] }])
 
       const verificationResult = await sdJwtVcService.verify(agent.context, {
         sdJwtVc: presentation,
@@ -2194,9 +2187,8 @@ describe('SdJwtVcService', () => {
     }
 
     afterEach(() => {
-      const x509ModuleConfig = agent.context.dependencyManager.resolve(X509ModuleConfig)
       agent.context.config.setTrustedIssuersForVerification(trustDids(issuerDidUrl.split('#')[0]))
-      x509ModuleConfig.setTrustedCertificates(undefined)
+      agent.context.config.setTrustedIssuers(undefined)
     })
 
     test('did: status list signed by the trusted issuer did is accepted', async () => {

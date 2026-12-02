@@ -9,11 +9,7 @@ import {
   PublicJwk,
 } from '../modules/kms'
 import { isKnownJwaSignatureAlgorithm } from '../modules/kms/jwk/jwa'
-import { convertLegacyTrustedCertificates } from '../modules/x509/utils/convertLegacyTrustedCertificates'
-import type { X509Certificate } from '../modules/x509/X509Certificate'
-import { X509ModuleConfig, type X509VerificationTrustedCertificates } from '../modules/x509/X509ModuleConfig'
 import { X509Service } from './../modules/x509/X509Service'
-import { type EncodedX509Certificate } from '../modules/x509/X509ServiceOptions'
 import { injectable } from '../plugins'
 import { isJsonObject } from '../types'
 import { JsonEncoder, TypedArrayEncoder } from '../utils'
@@ -102,17 +98,12 @@ export class JwsService {
   }
 
   /**
-   * Verify a JWS
+   * Verifies the signature of a JWS. It doesn't check whether the signer is trusted, use
+   * `TrustedIssuerContext.ensureTrustedSigner` for that.
    */
   public async verifyJws(
     agentContext: AgentContext,
-    {
-      jws,
-      resolveJwsSigner,
-      trustedCertificates,
-      jwsSigner: expectedJwsSigner,
-      allowedJwsSignerMethods = ['did', 'jwk', 'x5c'],
-    }: VerifyJwsOptions
+    { jws, resolveJwsSigner, jwsSigner: expectedJwsSigner, allowedJwsSignerMethods }: VerifyJwsOptions
   ): Promise<VerifyJwsResult> {
     let signatures: JwsDetachedFormat[] = []
     let payload: string
@@ -180,10 +171,14 @@ export class JwsService {
           resolveJwsSigner,
         }))
 
-      await this.verifyJwsSigner(agentContext, {
-        jwsSigner,
-        trustedCertificates,
-      })
+      if (
+        jwsSigner.method === 'x5c' &&
+        !X509Service.getLeafCertificate(agentContext, { certificateChain: jwsSigner.x5c }).publicJwk.equals(
+          jwsSigner.jwk
+        )
+      ) {
+        throw new CredoError('jwk of the jws signer does not match the leaf certificate in x5c.')
+      }
 
       if (!jwsSigner.jwk.supportedSignatureAlgorithms.includes(protectedJson.alg as KnownJwaSignatureAlgorithm)) {
         throw new CredoError(
@@ -250,34 +245,6 @@ export class JwsService {
       alg: options.alg,
       jwk: options.jwk instanceof PublicJwk ? options.jwk.toJson() : options.jwk,
       kid: options.kid,
-    }
-  }
-
-  private async verifyJwsSigner(
-    agentContext: AgentContext,
-    options: {
-      jwsSigner: JwsSignerWithJwk
-      trustedCertificates?: Array<EncodedX509Certificate | X509Certificate> | X509VerificationTrustedCertificates[]
-    }
-  ) {
-    const { jwsSigner } = options
-
-    if (jwsSigner.method === 'x5c') {
-      const x509ModuleConfig = agentContext.dependencyManager.resolve(X509ModuleConfig)
-      const trustedCertificatesFromConfig = x509ModuleConfig.trustedCertificates ?? []
-      const trustedCertificates = options.trustedCertificates ?? trustedCertificatesFromConfig
-      if (trustedCertificates.length === 0) {
-        throw new CredoError(
-          `trustedCertificates is required when the JWS protected header contains an 'x5c' property.`
-        )
-      }
-
-      const convertedTrustedCertificates = convertLegacyTrustedCertificates(trustedCertificates)
-
-      await X509Service.validateCertificateChain(agentContext, {
-        certificateChain: jwsSigner.x5c,
-        trustedCertificates: convertedTrustedCertificates.flatMap(({ issuance }) => issuance),
-      })
     }
   }
 
@@ -382,9 +349,9 @@ export interface VerifyJwsOptions {
   jwsSigner?: JwsSignerWithJwk
 
   /**
-   * Allowed jws signer methods when dynamically inferring the jws signer method.
+   * The jws signer methods to accept, also for a provided `jwsSigner`.
    */
-  allowedJwsSignerMethods?: JwsSigner['method'][]
+  allowedJwsSignerMethods: JwsSigner['method'][]
 
   /*
    * Method that should return the JWS signer was used
@@ -400,8 +367,6 @@ export interface VerifyJwsOptions {
    * base on the `iss` property in the JWT payload.
    */
   resolveJwsSigner?: JwsSignerResolver
-
-  trustedCertificates?: Array<EncodedX509Certificate | X509Certificate> | X509VerificationTrustedCertificates[]
 }
 
 export type JwsSignerResolver = (options: {

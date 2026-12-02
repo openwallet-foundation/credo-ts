@@ -133,7 +133,7 @@ export class HolderInquirer extends BaseInquirer {
 
   public async addTrustedCertificate() {
     const trustedCertificate = await this.inquireInput('Enter trusted certificate: ')
-    this.holder.agent.x509.config.addTrustedCertificate(trustedCertificate)
+    this.holder.agent.config.addTrustedIssuer({ method: 'x509', issuance: [trustedCertificate] })
 
     console.log(greenText('Added trusted certificate'))
   }

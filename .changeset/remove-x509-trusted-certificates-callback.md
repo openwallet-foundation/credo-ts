@@ -12,4 +12,4 @@ getTrustedIssuersForVerification: async (agentContext, { signer, verification })
 }
 ```
 
-The `trustedCertificates` of the X.509 module are still used when the callback returns no result.
+The `trustedIssuers` of the agent config are used when the callback returns no result.

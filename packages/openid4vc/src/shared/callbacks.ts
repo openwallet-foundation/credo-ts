@@ -1,7 +1,6 @@
 import {
   AgentContext,
   CredoError,
-  type EncodedX509Certificate,
   Hasher,
   JsonEncoder,
   JweService,
@@ -10,11 +9,11 @@ import {
   JwtPayload,
   Kms,
   parseX5c,
+  type TrustedIssuer,
   TrustedIssuerContext,
   TypedArrayEncoder,
-  type X509Certificate,
+  type VerificationSigner,
   X509Service,
-  type X509VerificationTrustedCertificates,
 } from '@credo-ts/core'
 import type {
   CallbackContext,
@@ -105,7 +104,11 @@ function getOid4vcJwtVerificationContext(options: {
 export function getOid4vcJwtVerifyCallback(
   agentContext: AgentContext,
   options?: {
-    trustedCertificates?: Array<EncodedX509Certificate | X509Certificate> | X509VerificationTrustedCertificates[]
+    /**
+     * Trusted issuers to verify the signer against, instead of the `getTrustedIssuersForVerification` callback and
+     * the `trustedIssuers` of the agent config.
+     */
+    trustedIssuers?: TrustedIssuer[]
 
     issuanceSession?: OpenId4VcIssuanceSessionRecord
 
@@ -128,7 +131,6 @@ export function getOid4vcJwtVerifyCallback(
   const jwsService = agentContext.dependencyManager.resolve(JwsService)
 
   return async (signer, { compact, header, payload }) => {
-    let trustedCertificates = options?.trustedCertificates
     const typ = normalizeJwtTyp(header.typ)
 
     const verification = getOid4vcJwtVerificationContext({
@@ -139,8 +141,15 @@ export function getOid4vcJwtVerifyCallback(
       isAuthorizationRequestJwt: options?.isAuthorizationRequestJwt,
     })
 
-    // Parsed once, for both resolving the trusted certificates and the key of the signer
+    // Parsed once, for both the trust check and the key of the signer
     const certificateChain = signer.method === 'x5c' ? parseX5c(agentContext, signer.x5c) : undefined
+    const verificationSigner: VerificationSigner | undefined = certificateChain
+      ? { method: 'x509', certificateChain }
+      : signer.method === 'did'
+        ? { method: 'did', didUrl: signer.didUrl }
+        : signer.method === 'jwk'
+          ? { method: 'jwk', publicJwk: Kms.PublicJwk.fromUnknown(signer.publicJwk) }
+          : undefined
 
     if (!verification) {
       if (!options?.isIdTokenJwt && !(typ && jwtTypesWithoutTrustedSigner.includes(typ))) {
@@ -148,23 +157,12 @@ export function getOid4vcJwtVerifyCallback(
           `Unable to verify jwt with typ '${header.typ}'. The signer can't be checked against the trusted issuers, as the jwt type is not supported${options?.issuanceSession ? '' : ' without an issuance session'}.`
         )
       }
-    } else if (certificateChain) {
-      // NOTE: we can't use `ensureTrustedSigner` here (unlike for did and jwk), as `JwsService`
-      // already validates the certificate chain.
-      trustedCertificates ??= (
-        await TrustedIssuerContext.getTrustedIssuersForVerification(agentContext, {
-          signer: { method: 'x509', certificateChain },
-          verification,
-        })
-      )?.trustedIssuers
-    } else if (signer.method === 'did' || signer.method === 'jwk') {
-      await TrustedIssuerContext.ensureTrustedSigner(agentContext, {
-        signer:
-          signer.method === 'did'
-            ? { method: 'did', didUrl: signer.didUrl }
-            : { method: 'jwk', publicJwk: Kms.PublicJwk.fromUnknown(signer.publicJwk) },
-        verification,
-      })
+    } else if (verificationSigner) {
+      await TrustedIssuerContext.ensureTrustedSigner(
+        agentContext,
+        { signer: verificationSigner, verification },
+        options?.trustedIssuers
+      )
     }
 
     const alg = signer.alg as Kms.KnownJwaSignatureAlgorithm
@@ -200,8 +198,8 @@ export function getOid4vcJwtVerifyCallback(
 
     const { isValid, jwsSigners } = await jwsService.verifyJws(agentContext, {
       jws: compact,
-      trustedCertificates,
       jwsSigner,
+      allowedJwsSignerMethods: [jwsSigner.method],
     })
 
     if (!isValid) {
@@ -398,7 +396,7 @@ export function getOid4vcJwtSignCallback(agentContext: AgentContext): SignJwtCal
 export function getOid4vcCallbacks(
   agentContext: AgentContext,
   options?: {
-    trustedCertificates?: Array<EncodedX509Certificate | X509Certificate>
+    trustedIssuers?: TrustedIssuer[]
     isVerifyOpenId4VpAuthorizationRequest?: boolean
     isVerifyIdToken?: boolean
     issuanceSession?: OpenId4VcIssuanceSessionRecord
@@ -418,7 +416,7 @@ export function getOid4vcCallbacks(
       throw new CredoError('Did not expect client authentication to be called.')
     },
     verifyJwt: getOid4vcJwtVerifyCallback(agentContext, {
-      trustedCertificates: options?.trustedCertificates,
+      trustedIssuers: options?.trustedIssuers,
       isAuthorizationRequestJwt: options?.isVerifyOpenId4VpAuthorizationRequest,
       isIdTokenJwt: options?.isVerifyIdToken,
       issuanceSession: options?.issuanceSession,

@@ -10,11 +10,12 @@ import type {
   ValidityInfoOptions,
 } from '@owf/mdoc'
 import type { DcqlQuery } from 'dcql'
+import type { TrustedIssuerX509 } from '../../agent/TrustedIssuersForVerification'
 import type { NonEmptyArray } from '../../types'
 import type { CredentialMultiInstanceUseMode } from '../../utils/credentialUseTypes'
 import type { DifPresentationExchangeDefinition } from '../dif-presentation-exchange'
 import { PublicJwk } from '../kms'
-import type { EncodedX509Certificate, X509Certificate, X509VerificationTrustedCertificates } from '../x509'
+import type { X509Certificate } from '../x509'
 import { Mdoc } from './Mdoc'
 import { MdocRecord } from './repository'
 
@@ -27,7 +28,11 @@ export interface MdocStoreOptions {
 }
 
 export type MdocVerifyOptions = {
-  trustedCertificates?: Array<EncodedX509Certificate | X509Certificate> | Array<X509VerificationTrustedCertificates>
+  /**
+   * Trusted issuers to verify the mdoc against, instead of the `getTrustedIssuersForVerification` callback and the
+   * `trustedIssuers` of the agent config.
+   */
+  trustedIssuers?: TrustedIssuerX509[]
   now?: Date
 }
 
@@ -114,7 +119,8 @@ export type MdocDeviceResponseDcqlQueryOptions = {
 }
 
 export type MdocDeviceResponseVerifyOptions = {
-  trustedCertificates?: Array<EncodedX509Certificate | X509Certificate> | X509VerificationTrustedCertificates[]
+  /** Trusted issuers to verify the mdocs against */
+  trustedIssuers?: TrustedIssuerX509[]
   sessionTranscriptOptions: MdocSessionTranscriptOptions
   /**
    * The base64Url-encoded device response string.
@@ -404,7 +410,11 @@ export type MdocDcApiVerifyResponseOptions = {
    */
   origin: string
 
-  trustedCertificates?: Array<EncodedX509Certificate | X509Certificate> | X509VerificationTrustedCertificates[]
+  /**
+   * Trusted issuers to verify the mdocs against, instead of the `getTrustedIssuersForVerification` callback and the
+   * `trustedIssuers` of the agent config.
+   */
+  trustedIssuers?: TrustedIssuerX509[]
   now?: Date
 }
 
@@ -418,17 +428,17 @@ export type MdocDcApiResolveRequestOptions = {
   origin: string
 
   /**
-   * Trust anchors the reader certificate chain of each doc request is validated against.
+   * Trusted readers the reader certificate chain of each doc request is validated against.
    *
-   * When omitted the trusted certificates are resolved the same way as for credential
+   * When omitted the trusted readers are resolved the same way as for credential
    * verification: the global `getTrustedIssuersForVerification` callback first, and only if it
-   * returns nothing the statically configured trusted certificates. If neither is configured,
+   * returns nothing the `trustedIssuers` of the agent config. If neither is configured,
    * resolving a reader authenticated request throws.
    *
    * Return the leaf certificate from the callback to trust a reader on the certificate it
    * presented itself, or an empty array to reject it.
    */
-  trustedReaderCertificates?: Array<EncodedX509Certificate | X509Certificate>
+  trustedReaders?: TrustedIssuerX509[]
 
   /**
    * Values the wallet can disclose device signed. A requested element that is not issuer signed in

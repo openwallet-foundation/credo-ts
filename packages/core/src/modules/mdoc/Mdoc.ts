@@ -197,8 +197,8 @@ export class Mdoc {
       X509Service.parseCertificate(agentContext, { encodedCertificate: certificate })
     )
 
-    const trustedCertificates =
-      options?.trustedCertificates ??
+    const trustedIssuers =
+      options?.trustedIssuers ??
       (
         await TrustedIssuerContext.getTrustedIssuersForVerification(agentContext, {
           verification: { type: 'credential', credential: this },
@@ -209,8 +209,8 @@ export class Mdoc {
         })
       )?.trustedIssuers
 
-    if (!trustedCertificates) {
-      throw new MdocError('No trusted certificates found. Cannot verify mdoc.')
+    if (!trustedIssuers) {
+      throw new MdocError('No trusted issuers found. Cannot verify mdoc.')
     }
 
     const mdocContext = getMdocContext(agentContext, {
@@ -218,7 +218,7 @@ export class Mdoc {
     })
 
     try {
-      const convertedTrustedCertificates = convertMdocTrustedCertificates(agentContext, trustedCertificates)
+      const convertedTrustedCertificates = convertMdocTrustedCertificates(agentContext, trustedIssuers)
 
       const { trustedIssuanceChain, trustedStatusListChain, trustedIdentifierListChain } =
         await Holder.verifyIssuerSigned(

@@ -184,6 +184,7 @@ describe('JwsService', () => {
     })
     const { isValid: isValid1 } = await jwsService.verifyJws(agentContext, {
       jws: signed1,
+      allowedJwsSignerMethods: ['jwk'],
     })
     expect(isValid1).toEqual(true)
 
@@ -199,7 +200,7 @@ describe('JwsService', () => {
 
     const { isValid: isValid2 } = await jwsService.verifyJws(agentContext, {
       jws: signed2,
-      trustedCertificates: [didJwsz6MkfCertificate.toString('base64url')],
+      allowedJwsSignerMethods: ['x5c'],
     })
     expect(isValid2).toEqual(true)
   })
@@ -303,6 +304,7 @@ describe('JwsService', () => {
     it('verifies a compact JWS', async () => {
       const { isValid, jwsSigners } = await jwsService.verifyJws(agentContext, {
         jws: `${didJwsz6Mkf.JWS_JSON.protected}.${didJwsz6Mkf.JWS_JSON.payload}.${didJwsz6Mkf.JWS_JSON.signature}`,
+        allowedJwsSignerMethods: ['did'],
         jwsSigner: {
           didUrl: `did:key:${didJwsz6MkfKey.fingerprint}#${didJwsz6MkfKey.fingerprint}`,
           jwk: didJwsz6MkfKey,
@@ -366,6 +368,7 @@ describe('JwsService', () => {
           ...didJwsz6Mkf.JWS_JSON,
           payload: JsonEncoder.toBase64Url({ ...didJwsz6Mkf, did: 'another_did' }),
         },
+        allowedJwsSignerMethods: ['jwk'],
       })
 
       expect(isValid).toBe(false)
@@ -381,7 +384,10 @@ describe('JwsService', () => {
         })
 
         await expect(
-          jwsService.verifyJws(agentContext, { jws: { ...didJwsz6Mkf.JWS_JSON, protected: protectedHeader } })
+          jwsService.verifyJws(agentContext, {
+            jws: { ...didJwsz6Mkf.JWS_JSON, protected: protectedHeader },
+            allowedJwsSignerMethods: ['jwk'],
+          })
         ).rejects.toThrow("JWS protected header parameters 'crit' and 'b64' are not supported.")
       }
     )
@@ -390,6 +396,7 @@ describe('JwsService', () => {
       await expect(
         jwsService.verifyJws(agentContext, {
           jws: { signatures: [], payload: '' },
+          allowedJwsSignerMethods: ['jwk'],
         })
       ).rejects.toThrow('Unable to verify JWS, no signatures present in JWS.')
     })
@@ -410,6 +417,7 @@ describe('JwsService', () => {
     it('throws an error if provided jws signer does not match the signer of the jws', async () => {
       const { isValid, jwsSigners } = await jwsService.verifyJws(agentContext, {
         jws: didJwsz6Mkf.JWS_JSON,
+        allowedJwsSignerMethods: ['jwk'],
         jwsSigner: {
           method: 'jwk',
           jwk: didJwsz6MkvKey,
@@ -420,11 +428,9 @@ describe('JwsService', () => {
       expect(jwsSigners).toEqual([])
     })
 
-    it('verifies x5c chain for provided jws signer', async () => {
-      const payload = JsonEncoder.toUint8Array(didJwsz6Mkf.DATA_JSON)
-
+    it('verifies an x5c jws with the key of the leaf certificate, without checking the chain', async () => {
       const signed = await jwsService.createJwsCompact(agentContext, {
-        payload,
+        payload: JsonEncoder.toUint8Array(didJwsz6Mkf.DATA_JSON),
         key: { keyId: didJwsz6MkfKey.keyId },
         protectedHeaderOptions: {
           alg: KnownJwaSignatureAlgorithms.EdDSA,
@@ -432,12 +438,14 @@ describe('JwsService', () => {
         },
       })
 
-      const { isValid } = await jwsService.verifyJws(agentContext, {
+      const { isValid, jwsSigners } = await jwsService.verifyJws(agentContext, {
         jws: signed,
         allowedJwsSignerMethods: ['x5c'],
-        trustedCertificates: [didJwsz6MkfCertificate.toString('base64url')],
       })
       expect(isValid).toEqual(true)
+      expect(jwsSigners).toHaveLength(1)
+      expect(jwsSigners[0].method).toEqual('x5c')
+      expect(jwsSigners[0].jwk.equals(didJwsz6MkfKey)).toBe(true)
 
       // Invalid cert
       await expect(
@@ -449,23 +457,21 @@ describe('JwsService', () => {
             x5c: ['invalid'],
             jwk: didJwsz6MkfKey,
           },
-          trustedCertificates: [didJwsz6MkfCertificate.toString('base64url')],
         })
-      ).rejects.toThrow('Error during parsing of x509 certificate')
+      ).rejects.toThrow('End of input reached before message was fully decoded')
 
-      // No trusted cert
+      // Provided jwk is not the key of the leaf certificate
       await expect(
         jwsService.verifyJws(agentContext, {
           jws: signed,
           allowedJwsSignerMethods: ['x5c'],
           jwsSigner: {
             method: 'x5c',
-            x5c: [didJwsz6MkfCertificate.toString('base64url')],
+            x5c: [didJwsz6MkvCertificate.toString('base64url')],
             jwk: didJwsz6MkfKey,
           },
-          trustedCertificates: [didJwsz6MkvCertificate.toString('base64url')],
         })
-      ).rejects.toThrow('No trusted certificate was found while validating the X.509 chain')
+      ).rejects.toThrow('jwk of the jws signer does not match the leaf certificate in x5c.')
     })
   })
 })

@@ -22,6 +22,7 @@ import { AuthorizationFlow, Openid4vciWalletProvider } from '@openid4vc/openid4v
 import express, { type Express } from 'express'
 import { InMemoryWalletModule } from '../../../tests/InMemoryWalletModule'
 import { setupNockToExpress } from '../../../tests/nockToExpress'
+import { addTrustedCertificates } from '../../core/tests'
 import {
   OpenId4VcIssuanceSessionState,
   OpenId4VcIssuerApi,
@@ -366,8 +367,8 @@ describe('OpenId4Vc Wallet and Key Attestations', () => {
       }),
     })
 
-    holder.agent.x509.config.addTrustedCertificate(issuer.certificate)
-    issuer.agent.x509.config.addTrustedCertificate(issuer.certificate)
+    addTrustedCertificates(holder.agent.config, issuer.certificate)
+    addTrustedCertificates(issuer.agent.config, issuer.certificate)
 
     issuerRecord = await issuer.agent.openid4vc.issuer.createIssuer({
       issuerId: '2f9c0385-7191-4c50-aa22-40cf5839d52b',

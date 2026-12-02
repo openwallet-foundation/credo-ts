@@ -14,14 +14,13 @@ import {
   W3cCredentialSubject,
   W3cIssuer,
   w3cDate,
-  X509Module,
   X509Service,
 } from '@credo-ts/core'
 import { randomUUID } from 'crypto'
 import express, { type Express } from 'express'
 import { InMemoryWalletModule } from '../../../tests/InMemoryWalletModule'
 import { setupNockToExpress } from '../../../tests/nockToExpress'
-import { trustDids } from '../../core/tests'
+import { addTrustedCertificates, trustDids } from '../../core/tests'
 import { DrizzleStorageModule } from '../../drizzle-storage/src'
 import { openid4vcBundle } from '../../drizzle-storage/src/openid4vc/bundle'
 import { tenantsBundle } from '../../drizzle-storage/src/tenants/bundle'
@@ -100,9 +99,15 @@ describe('OpenID4VP Draft 24', () => {
         inMemory: new InMemoryWalletModule({ enableStorage: false }),
         holderDrizzleModule,
         tenants: new TenantsModule(),
-        x509: new X509Module({
-          trustedCertificates: [
-            `-----BEGIN CERTIFICATE-----
+      },
+      '96213c3d7fc8d4d6754c7a0fd969598e',
+      global.fetch,
+      {
+        trustedIssuers: [
+          {
+            method: 'x509',
+            issuance: [
+              `-----BEGIN CERTIFICATE-----
 MIIBdTCCARugAwIBAgIUHsSmbGuWAVZVXjqoidqAVClGx4YwCgYIKoZIzj0EAwIw
 GzEZMBcGA1UEAwwQR2VybWFuIFJlZ2lzdHJhcjAeFw0yNTAzMzAxOTU4NTFaFw0y
 NjAzMzAxOTU4NTFaMBsxGTAXBgNVBAMMEEdlcm1hbiBSZWdpc3RyYXIwWTATBgcq
@@ -112,12 +117,9 @@ EzARgg9mdW5rZS13YWxsZXQuZGUwHQYDVR0OBBYEFMxnKLkGifbTKrxbGXcFXK6R
 FQd3MAoGCCqGSM49BAMCA0gAMEUCIQD4RiLJeuVDrEHSvkPiPfBvMxAXRC6PuExo
 pUGCFdfNLQIgHGSa5u5ZqUtCrnMiaEageO71rjzBlov0YUH4+6ELioY=
 -----END CERTIFICATE-----`,
-          ],
-        }),
-      },
-      '96213c3d7fc8d4d6754c7a0fd969598e',
-      global.fetch,
-      {
+            ],
+          },
+        ],
         // Trusts the dids the verifier tenants sign requests with, resolved lazily as they're created later
         getTrustedIssuersForVerification: (agentContext, options) =>
           trustDids(verifier1.did, verifier2.did)(agentContext, options),
@@ -522,8 +524,8 @@ pUGCFdfNLQIgHGSa5u5ZqUtCrnMiaEageO71rjzBlov0YUH4+6ELioY=
     const rawCertificate = certificate.toString('base64')
     await holder.agent.sdJwtVc.store({ record: SdJwtVcRecord.fromSdJwtVc(signedSdJwtVc) })
 
-    holder.agent.x509.config.addTrustedCertificate(rawCertificate)
-    verifier.agent.x509.config.addTrustedCertificate(rawCertificate)
+    addTrustedCertificates(holder.agent.config, rawCertificate)
+    addTrustedCertificates(verifier.agent.config, rawCertificate)
 
     const presentationDefinition = {
       id: 'OpenBadgeCredential',
@@ -821,8 +823,8 @@ pUGCFdfNLQIgHGSa5u5ZqUtCrnMiaEageO71rjzBlov0YUH4+6ELioY=
     const rawCertificate = certificate.toString('base64')
     await holder.agent.sdJwtVc.store({ record: SdJwtVcRecord.fromSdJwtVc(signedSdJwtVc) })
 
-    holder.agent.x509.config.addTrustedCertificate(rawCertificate)
-    verifier.agent.x509.config.addTrustedCertificate(rawCertificate)
+    addTrustedCertificates(holder.agent.config, rawCertificate)
+    addTrustedCertificates(verifier.agent.config, rawCertificate)
 
     const presentationDefinition = {
       id: 'OpenBadgeCredential',
@@ -1114,8 +1116,8 @@ pUGCFdfNLQIgHGSa5u5ZqUtCrnMiaEageO71rjzBlov0YUH4+6ELioY=
     await holder.agent.sdJwtVc.store({ record: SdJwtVcRecord.fromSdJwtVc(signedSdJwtVc) })
     await holder.agent.sdJwtVc.store({ record: SdJwtVcRecord.fromSdJwtVc(signedSdJwtVc2) })
 
-    holder.agent.x509.config.addTrustedCertificate(rawCertificate)
-    verifier.agent.x509.config.addTrustedCertificate(rawCertificate)
+    addTrustedCertificates(holder.agent.config, rawCertificate)
+    addTrustedCertificates(verifier.agent.config, rawCertificate)
 
     const presentationDefinition = {
       id: 'OpenBadgeCredentials',
@@ -1565,7 +1567,7 @@ pUGCFdfNLQIgHGSa5u5ZqUtCrnMiaEageO71rjzBlov0YUH4+6ELioY=
       issuer: 'C=DE',
     })
 
-    verifier.agent.x509.config.setTrustedCertificates([issuerCertificate.toString('pem')])
+    verifier.agent.config.setTrustedIssuers([{ method: 'x509', issuance: [issuerCertificate.toString('pem')] }])
 
     const holderKey = Kms.PublicJwk.fromPublicJwk(
       (
@@ -1604,8 +1606,8 @@ pUGCFdfNLQIgHGSa5u5ZqUtCrnMiaEageO71rjzBlov0YUH4+6ELioY=
     signedMdoc.deviceKeyId = holderKey.keyId
     await holder.agent.mdoc.store({ record: MdocRecord.fromMdoc(signedMdoc) })
 
-    holder.agent.x509.config.addTrustedCertificate(rawCertificate)
-    verifier.agent.x509.config.addTrustedCertificate(rawCertificate)
+    addTrustedCertificates(holder.agent.config, rawCertificate)
+    addTrustedCertificates(verifier.agent.config, rawCertificate)
 
     const presentationDefinition = {
       id: 'mDL-sample-req',
@@ -1702,7 +1704,7 @@ pUGCFdfNLQIgHGSa5u5ZqUtCrnMiaEageO71rjzBlov0YUH4+6ELioY=
       issuer: 'C=DE',
     })
 
-    verifier.agent.x509.config.setTrustedCertificates([issuerCertificate.toString('pem')])
+    verifier.agent.config.setTrustedIssuers([{ method: 'x509', issuance: [issuerCertificate.toString('pem')] }])
 
     const parsedDid = parseDid(verifier.kid)
     if (!parsedDid.fragment) {
@@ -1747,8 +1749,8 @@ pUGCFdfNLQIgHGSa5u5ZqUtCrnMiaEageO71rjzBlov0YUH4+6ELioY=
     signedMdoc.deviceKeyId = holderKey.keyId
     await holder.agent.mdoc.store({ record: MdocRecord.fromMdoc(signedMdoc) })
 
-    holder.agent.x509.config.addTrustedCertificate(rawCertificate)
-    verifier.agent.x509.config.addTrustedCertificate(rawCertificate)
+    addTrustedCertificates(holder.agent.config, rawCertificate)
+    addTrustedCertificates(verifier.agent.config, rawCertificate)
 
     const presentationDefinition = {
       id: 'mDL-sample-req',
@@ -2091,8 +2093,8 @@ pUGCFdfNLQIgHGSa5u5ZqUtCrnMiaEageO71rjzBlov0YUH4+6ELioY=
     await holder.agent.sdJwtVc.store({ record: SdJwtVcRecord.fromSdJwtVc(signedSdJwtVc) })
     await holder.agent.sdJwtVc.store({ record: SdJwtVcRecord.fromSdJwtVc(signedSdJwtVc2) })
 
-    holder.agent.x509.config.addTrustedCertificate(rawCertificate)
-    verifier.agent.x509.config.addTrustedCertificate(rawCertificate)
+    addTrustedCertificates(holder.agent.config, rawCertificate)
+    addTrustedCertificates(verifier.agent.config, rawCertificate)
 
     const presentationDefinition = {
       id: 'OpenBadgeCredentials',
@@ -2470,7 +2472,7 @@ pUGCFdfNLQIgHGSa5u5ZqUtCrnMiaEageO71rjzBlov0YUH4+6ELioY=
       },
     })
 
-    verifier.agent.x509.config.setTrustedCertificates([selfSignedCertificate.toString('pem')])
+    verifier.agent.config.setTrustedIssuers([{ method: 'x509', issuance: [selfSignedCertificate.toString('pem')] }])
 
     const parsedDid = parseDid(verifier.kid)
     if (!parsedDid.fragment) {
@@ -2522,8 +2524,8 @@ pUGCFdfNLQIgHGSa5u5ZqUtCrnMiaEageO71rjzBlov0YUH4+6ELioY=
     signedMdoc.deviceKeyId = holderKey.keyId
     await holder.agent.mdoc.store({ record: MdocRecord.fromMdoc(signedMdoc) })
 
-    holder.agent.x509.config.addTrustedCertificate(rawCertificate)
-    verifier.agent.x509.config.addTrustedCertificate(rawCertificate)
+    addTrustedCertificates(holder.agent.config, rawCertificate)
+    addTrustedCertificates(verifier.agent.config, rawCertificate)
 
     const dcqlQuery = {
       credentials: [

@@ -1,8 +1,10 @@
 import type {
   DcqlCredentialsForRequest,
   DcqlQuery,
+  GetTrustedIssuersForVerification,
   JsonObject,
   JwkDidCreateOptions,
+  VerificationSigner,
   W3cV2CredentialStatusOptions,
   W3cV2SdJwtVerifiableCredential,
 } from '@credo-ts/core'
@@ -50,6 +52,7 @@ import type {
   DcqlRequestAttachment,
   DidCommMessage,
   DidCommProofExchangeRecord,
+  DidCommVerificationTypes,
   DidCommVersion,
 } from '../src'
 import {
@@ -1038,6 +1041,57 @@ describe('DCQL proof format over a DIDComm connection', () => {
     })
     expect(verifierRecord.isVerified).toBe(true)
   })
+
+  test.each(['dc+sd-jwt', 'vc+sd-jwt'] as const)(
+    '%s: verifier resolves trust with the proof exchange',
+    async (format) => {
+      const type = 'ExampleProofExchangeTrustCredential'
+      const vct = `${VCT}/proof-exchange-trust`
+      if (format === 'dc+sd-jwt') {
+        await storeSdJwtVc(await signSdJwtVc({ vct }))
+      } else {
+        await storeW3cV2SdJwt(type, { id: holderKdv.did })
+      }
+
+      // Trusts the issuer only with the proof exchange, so a verification that resolves trust without it fails
+      const getTrustedIssuersForVerification = vi.fn<
+        GetTrustedIssuersForVerification<VerificationSigner, DidCommVerificationTypes>
+      >(async (_agentContext, { verification }) =>
+        verification.type === 'didCommProofCredential'
+          ? { trustedIssuers: [{ method: 'did', issuance: issuerKdv.did }] }
+          : undefined
+      )
+      verifierAgent.config.setTrustedIssuersForVerification(getTrustedIssuersForVerification)
+      try {
+        await requestAndPresent(
+          format === 'dc+sd-jwt'
+            ? pidQuery(vct)
+            : {
+                credentials: [
+                  {
+                    id: 'name',
+                    format,
+                    meta: { type_values: [[type]] },
+                    claims: [{ path: ['credentialSubject', 'name'] }],
+                  },
+                ],
+              }
+        )
+      } finally {
+        verifierAgent.config.setTrustedIssuersForVerification(trustDids(issuerKdv.did))
+      }
+
+      expect(getTrustedIssuersForVerification).toHaveBeenCalledWith(
+        verifierAgent.context,
+        expect.objectContaining({
+          verification: expect.objectContaining({
+            type: 'didCommProofCredential',
+            didCommProofExchangeRecord: expect.objectContaining({ protocolVersion: 'v2' }),
+          }),
+        })
+      )
+    }
+  )
 
   test("prover does not select, and refuses, a vc+sd-jwt whose 'cnf.kid' DID is not its 'credentialSubject.id'", async () => {
     const type = 'ExampleUnsignableCredential'

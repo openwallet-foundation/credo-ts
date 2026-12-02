@@ -114,7 +114,7 @@ describe('X509Service parsed certificate cache', () => {
 
     // The mdoc library gets bytes, which are mapped back to the instance for chain validation
     const [{ issuance }] = mdocTrustedCertificatesToRaw(
-      convertMdocTrustedCertificates(agentContext, [root.certificate])
+      convertMdocTrustedCertificates(agentContext, [{ method: 'x509', issuance: [root.certificate] }])
     )
     expect(mdocRawToTrustedCertificate(issuance[0])).toBe(root.certificate)
     expect(mdocRawToTrustedCertificate(root.certificate.rawCertificate)).toBeInstanceOf(Uint8Array)

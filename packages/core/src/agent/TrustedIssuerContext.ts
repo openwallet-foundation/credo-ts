@@ -1,9 +1,7 @@
 import { CredoError } from '../error'
 import { parseDid } from '../modules/dids'
 import { PublicJwk } from '../modules/kms'
-import { legacyTrustedCertificatesToTrustedIssuers } from '../modules/x509/utils/convertLegacyTrustedCertificates'
 import { X509CertificateCache } from '../modules/x509/X509CertificateCache'
-import { X509ModuleConfig } from '../modules/x509/X509ModuleConfig'
 import { X509Service } from '../modules/x509/X509Service'
 import type { AgentContext } from './context'
 import type {
@@ -26,30 +24,31 @@ type TrustedIssuerForSigner<SignerMethod extends VerificationSigner['method']> =
 export class TrustedIssuerContext {
   /**
    * Resolves the trusted issuers for the signer with the `getTrustedIssuersForVerification` callback, falling back
-   * to the trusted certificates of the X509 module for x509 signers.
+   * to the `trustedIssuers` of the agent config.
    */
   public static async getTrustedIssuersForVerification<
     Signer extends VerificationSigner,
     AdditionalVerificationTypes extends { type: string } = never,
   >(
     agentContext: AgentContext,
-    context: TrustedIssuersForVerificationContext<Signer, AdditionalVerificationTypes>
+    context: TrustedIssuersForVerificationContext<Signer, AdditionalVerificationTypes>,
+    // False when the caller resolves an `undefined` result again with the `credential` verification type,
+    // so the callback gets that call before the agent config is used
+    { fallbackToConfig = true }: { fallbackToConfig?: boolean } = {}
   ): Promise<TrustedIssuersForVerificationResult<TrustedIssuerForSigner<Signer['method']>> | undefined> {
     // Call the user-registered callback
     const trustedIssuers = await agentContext.config.getTrustedIssuersForVerification?.(agentContext, context)
 
     if (!trustedIssuers) {
-      if (context.signer.method !== 'x509') return undefined
+      if (!fallbackToConfig) return undefined
 
-      // X509 signers fall back to the trusted certificates of the X509 module
-      const trustedCertificates = agentContext.dependencyManager.resolve(X509ModuleConfig).trustedCertificates
-      if (!trustedCertificates) return undefined
+      const configuredIssuers = (agentContext.config.trustedIssuers ?? []).filter(
+        (trustedIssuer) => trustedIssuer.method === context.signer.method
+      )
 
-      return {
-        trustedIssuers: legacyTrustedCertificatesToTrustedIssuers(trustedCertificates) as TrustedIssuerForSigner<
-          Signer['method']
-        >[],
-      }
+      return configuredIssuers.length > 0
+        ? { trustedIssuers: configuredIssuers as TrustedIssuerForSigner<Signer['method']>[] }
+        : undefined
     }
 
     for (const trustedIssuer of trustedIssuers.trustedIssuers) {

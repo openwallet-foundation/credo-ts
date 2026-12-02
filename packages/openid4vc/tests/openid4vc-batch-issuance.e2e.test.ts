@@ -2,6 +2,7 @@ import { CredoError, Kms } from '@credo-ts/core'
 import express, { type Express } from 'express'
 import { InMemoryWalletModule } from '../../../tests/InMemoryWalletModule'
 import { setupNockToExpress } from '../../../tests/nockToExpress'
+import { addTrustedCertificates } from '../../core/tests'
 import {
   OpenId4VcIssuanceSessionState,
   type OpenId4VcIssuerModuleConfigOptions,
@@ -80,8 +81,8 @@ describe('OpenId4Vc Batch Issuance', () => {
       global.fetch
     )
 
-    holder.agent.x509.config.addTrustedCertificate(issuer.certificate.toString('base64'))
-    issuer.agent.x509.config.addTrustedCertificate(issuer.certificate.toString('base64'))
+    addTrustedCertificates(holder.agent.config, issuer.certificate.toString('base64'))
+    addTrustedCertificates(issuer.agent.config, issuer.certificate.toString('base64'))
 
     clearNock = setupNockToExpress(baseUrl, expressApp)
   })
