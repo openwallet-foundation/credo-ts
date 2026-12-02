@@ -16,7 +16,11 @@ import { X509ModuleConfig } from '../X509ModuleConfig'
 import { X509RevocationService } from '../X509RevocationService'
 import { X509Service } from '../X509Service'
 import type { X509CreateCertificateRevocationListOptions } from '../X509ServiceOptions'
-import { X509RevocationCheckMode, type X509RevocationCheckOptions } from '../X509ValidationOptions'
+import {
+  defaultX509RevocationCheckOptions,
+  X509RevocationCheckMode,
+  type X509RevocationCheckOptions,
+} from '../X509ValidationOptions'
 import {
   createP256Key,
   generateLeafWithPartitionedDistributionPoints,
@@ -210,10 +214,11 @@ describe('X509RevocationService', () => {
     // A successful download in between starts the count again
     mockCrlNetworkError(FULL_URL, { times: 2 })
     for (let i = 0; i < 2; i++) expect((await checkRevocation(leaf, issuerCertificate, options)).isValid).toBe(false)
-    expect((await getCachedCrlDownloadFailures(agentContext, FULL_URL))?.count).toBe(2)
+    const failures = await getCachedCrlDownloadFailures(agentContext, FULL_URL, defaultX509RevocationCheckOptions)
+    expect(failures?.count).toBe(2)
     mockCrl(FULL_URL, await crlBytes({ entries: [] }))
     expect((await checkRevocation(leaf, issuerCertificate, options)).isValid).toBe(true)
-    expect(await getCachedCrlDownloadFailures(agentContext, FULL_URL)).toBeNull()
+    expect(await getCachedCrlDownloadFailures(agentContext, FULL_URL, defaultX509RevocationCheckOptions)).toBeNull()
     cache.clear()
 
     mockCrlNetworkError(FULL_URL, { times: 3 })
@@ -260,7 +265,7 @@ describe('X509RevocationService', () => {
     dateNowSpy.mockReturnValue(now + 22_000)
     expect((await checkRevocation(leaf, issuerCertificate, options)).isValid).toBe(true)
     expect(recovered.isDone()).toBe(true)
-    expect(await getCachedCrlDownloadFailures(agentContext, FULL_URL)).toBeNull()
+    expect(await getCachedCrlDownloadFailures(agentContext, FULL_URL, defaultX509RevocationCheckOptions)).toBeNull()
     dateNowSpy.mockRestore()
   })
 
@@ -298,7 +303,18 @@ describe('X509RevocationService', () => {
     mockCrl(FULL_URL, await crlBytes({ entries: [] }))
     const options = { mode: X509RevocationCheckMode.Require, crlUnavailableCacheExpirySeconds: 0 }
     expect((await checkRevocation(leaf, issuerCertificate, options)).isValid).toBe(true)
-    expect(await getCachedCrlDownloadFailures(agentContext, FULL_URL)).toBeNull()
+    expect(await getCachedCrlDownloadFailures(agentContext, FULL_URL, defaultX509RevocationCheckOptions)).toBeNull()
+  })
+
+  it('remembers a distribution point as unavailable only for checks with the same download limits', async () => {
+    const leaf = await createLeaf({ serialNumber: '101d', crlDistributionPoints: { urls: [FULL_URL] } })
+    const options = { mode: X509RevocationCheckMode.Require }
+    const tooSmall = { ...options, maxCrlSizeBytes: 10 }
+    const scope = mockCrl(FULL_URL, await crlBytes({ entries: [] }), { times: 4 })
+    for (let i = 0; i < 3; i++) expect((await checkRevocation(leaf, issuerCertificate, tooSmall)).isValid).toBe(false)
+
+    expect((await checkRevocation(leaf, issuerCertificate, options)).isValid).toBe(true)
+    expect(scope.isDone()).toBe(true)
   })
 
   it('does not share a download between concurrent checks with different download limits', async () => {

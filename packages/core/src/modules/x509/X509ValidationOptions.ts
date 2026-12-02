@@ -69,7 +69,8 @@ export interface X509RevocationCheckOptions {
 
   /**
    * How long (in seconds) a CRL url is treated as unavailable without a new download, after 3 failed
-   * downloads in a row. Set to 0 to try the download on every check.
+   * downloads in a row with the same `timeoutMs` and `maxCrlSizeBytes`. Set to 0 to try the download
+   * on every check.
    *
    * @default 10
    */

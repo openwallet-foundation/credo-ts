@@ -713,7 +713,7 @@ export class X509RevocationService {
     let reachable = false
 
     const unavailablePeriodMs = options.crlUnavailableCacheExpirySeconds * 1000
-    const failures = useCache ? await getCachedCrlDownloadFailures(agentContext, url) : null
+    const failures = useCache ? await getCachedCrlDownloadFailures(agentContext, url, options) : null
     if (
       failures &&
       failures.count >= crlDownloadFailuresBeforeUnavailable &&
@@ -732,7 +732,7 @@ export class X509RevocationService {
 
       reachable = true
       if (failures) {
-        await setCachedCrlDownloadFailures(agentContext, url, null, options.crlUnavailableCacheExpirySeconds)
+        await setCachedCrlDownloadFailures(agentContext, url, options, null, options.crlUnavailableCacheExpirySeconds)
       }
 
       const crlCacheExpirySeconds = options.crlCacheExpirySeconds
@@ -790,6 +790,7 @@ export class X509RevocationService {
         await setCachedCrlDownloadFailures(
           agentContext,
           url,
+          options,
           { error: message, count, failedAt: Date.now() },
           // Kept for two periods, so the retry after the unavailable period still sees the count
           options.crlUnavailableCacheExpirySeconds * 2
