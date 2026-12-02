@@ -194,6 +194,9 @@ export interface InternalOpenId4VcIssuerModuleConfigOptions {
    *
    * When multiple credentials are returned it is recommended to use different or approximate issuance and expiration
    * times to prevent correlation based on the specific time
+   *
+   * It can also run for a request that is rejected afterwards, such as one of two concurrent requests for the same
+   * credential, so its side effects can happen for a credential that isn't issued.
    */
   credentialRequestToCredentialMapper: OpenId4VciCredentialRequestToCredentialMapper
 
@@ -202,6 +205,9 @@ export interface InternalOpenId4VcIssuerModuleConfigOptions {
    *
    * When multiple credentials are returned it is recommended to use different or approximate issuance and expiration
    * times to prevent correlation based on the specific time
+   *
+   * It can also run for a request that is rejected afterwards, such as one of two concurrent requests for the same
+   * transaction, so its side effects can happen for a credential that isn't issued.
    */
   deferredCredentialRequestToCredentialMapper?: OpenId4VciDeferredCredentialRequestToCredentialMapper
 
