@@ -48,6 +48,7 @@ export interface ProposeCredentialOptions<CPs extends DidCommCredentialProtocol[
   connectionId: string
   protocolVersion: CredentialProtocolVersionType<CPs>
   credentialFormats: DidCommCredentialFormatPayload<CredentialFormatsFromProtocols<CPs>, 'createProposal'>
+  parentThreadId?: string
 }
 
 /**
@@ -78,6 +79,7 @@ export interface CreateCredentialOfferOptions<CPs extends DidCommCredentialProto
   extends BaseOptions {
   protocolVersion: CredentialProtocolVersionType<CPs>
   credentialFormats: DidCommCredentialFormatPayload<CredentialFormatsFromProtocols<CPs>, 'createOffer'>
+  parentThreadId?: string
 }
 
 /**
@@ -135,7 +137,10 @@ export interface AcceptCredentialOptions {
 export interface SendRevocationNotificationOptions {
   connectionId?: string
   credentialExchangeRecordId?: string
-  revocationId: string
+  /**
+   * Format-specific credential identifier. If omitted, it is derived from credentialExchangeRecordId.
+   */
+  revocationId?: string
   revocationFormat: string
   comment?: string
   requestAck?: boolean

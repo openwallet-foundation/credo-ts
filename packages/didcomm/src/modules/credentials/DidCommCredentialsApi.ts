@@ -153,6 +153,7 @@ export class DidCommCredentialsApi<CPs extends DidCommCredentialProtocol[]> impl
       autoAcceptCredential: options.autoAcceptCredential,
       goalCode: options.goalCode,
       goal: options.goal,
+      parentThreadId: options.parentThreadId,
     })
 
     const outboundMessageContext = await getOutboundDidCommMessageContext(this.agentContext, {
@@ -278,6 +279,7 @@ export class DidCommCredentialsApi<CPs extends DidCommCredentialProtocol[]> impl
       connectionRecord,
       goalCode: options.goalCode,
       goal: options.goal,
+      parentThreadId: options.parentThreadId,
     })
 
     this.logger.debug('Offer Message successfully created; message= ', message)
@@ -393,6 +395,8 @@ export class DidCommCredentialsApi<CPs extends DidCommCredentialProtocol[]> impl
   /**
    * Initiate a new credential exchange as issuer by creating a credential offer
    * not bound to any connection. The offer must be delivered out-of-band to the holder
+   *
+   * An offer with a `parentThreadId` cannot be attached to an out-of-band invitation, because the invitation is its parent thread.
    * @param options The credential options to use for the offer
    * @returns The credential record and credential offer message
    */
@@ -409,6 +413,7 @@ export class DidCommCredentialsApi<CPs extends DidCommCredentialProtocol[]> impl
       autoAcceptCredential: options.autoAcceptCredential,
       goalCode: options.goalCode,
       goal: options.goal,
+      parentThreadId: options.parentThreadId,
     })
 
     this.logger.debug('Offer Message successfully created', { message })
@@ -524,6 +529,10 @@ export class DidCommCredentialsApi<CPs extends DidCommCredentialProtocol[]> impl
    */
   public async sendRevocationNotification(options: SendRevocationNotificationOptions): Promise<void> {
     const { connectionId, credentialExchangeRecordId, revocationId, revocationFormat, comment, requestAck } = options
+    const formatService = this.revocationNotificationService.getFormatServiceForFormat(
+      this.agentContext,
+      revocationFormat
+    )
 
     let credentialExchangeRecord: DidCommCredentialExchangeRecord | undefined
     let connectionRecord: DidCommConnectionRecord | undefined
@@ -551,12 +560,21 @@ export class DidCommCredentialsApi<CPs extends DidCommCredentialProtocol[]> impl
       throw new CredoError('Either credentialExchangeId or connectionId must be defined')
     }
 
+    const credentialId =
+      revocationId ??
+      (credentialExchangeRecord
+        ? await formatService.getCredentialId(this.agentContext, credentialExchangeRecord, revocationFormat)
+        : undefined)
+    if (!credentialId) {
+      throw new CredoError('revocationId is required when no credentialExchangeRecordId is provided')
+    }
+
     if (!connectionId && !credentialMessage) {
       throw new CredoError('No associated DIDComm connection was found for the revocation notification')
     }
 
     const { message } = await this.revocationNotificationService.v2CreateRevocationNotification({
-      credentialId: revocationId,
+      credentialId,
       revocationFormat,
       comment,
       requestAck,

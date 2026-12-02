@@ -16,6 +16,7 @@ import {
 } from '@credo-ts/core'
 import { Scan, Session } from '@openwallet-foundation/askar-shared'
 
+import { AskarModuleConfig } from '../AskarModuleConfig'
 import { AskarStoreManager } from '../AskarStoreManager'
 import { AskarError } from '../error'
 import { AskarErrorCode, isAskarError } from '../utils/askarError'
@@ -153,6 +154,30 @@ export class AskarStorageService<T extends BaseRecord> implements StorageService
   }
 
   /** @inheritDoc */
+  public async deleteByQuery(
+    agentContext: AgentContext,
+    recordClass: BaseRecordConstructor<T>,
+    query: Query<T>
+  ): Promise<number> {
+    const askarQuery = askarQueryFromSearchQuery(query)
+
+    try {
+      // Calls askar directly, as Session.removeAll drops the number of removed records
+      return await this.withSession(agentContext, (session) => {
+        if (!session.handle) throw new CredoError('Cannot delete records by query with a closed session')
+
+        return agentContext.resolve(AskarModuleConfig).askar.sessionRemoveAll({
+          sessionHandle: session.handle,
+          category: recordClass.type,
+          tagFilter: askarQuery,
+        })
+      })
+    } catch (error) {
+      throw new AskarError(`Error deleting records ${recordClass.name} by query`, { cause: error })
+    }
+  }
+
+  /** @inheritDoc */
   public async getById(agentContext: AgentContext, recordClass: BaseRecordConstructor<T>, id: string): Promise<T> {
     try {
       const record = await this.withSession(agentContext, (session) =>
@@ -219,6 +244,8 @@ export class AskarStorageService<T extends BaseRecord> implements StorageService
       return instances
     } catch (error) {
       if (error instanceof RecordDecodingError) throw error
+      // The scan runs outside the session, which logs the other store failures
+      agentContext.config.logger.error('Error executing query', { error })
       throw new AskarError(`Error executing query. ${error.message}`, { cause: error })
     }
   }

@@ -41,7 +41,6 @@ import {
   clientAuthenticationNone,
   decodeJwt,
   getAuthorizationServerMetadataFromList,
-  type Jwk,
   Oauth2Client,
   Oauth2ServerErrorResponseError,
   preAuthorizedCodeGrantIdentifier,
@@ -67,12 +66,21 @@ import type { OpenId4VciCredentialConfigurationSupportedWithFormats, OpenId4VciM
 import { OpenId4VciCredentialFormatProfile } from '../shared'
 import { getOid4vcCallbacks } from '../shared/callbacks'
 import { getDpopOptions } from '../shared/dpop'
-import { getOfferedCredentials, getScopesFromCredentialConfigurationsSupported } from '../shared/issuerMetadataUtils'
+import {
+  assertW3cCredentialTypeMatchesConfiguration,
+  getOfferedCredentials,
+  getScopesFromCredentialConfigurationsSupported,
+} from '../shared/issuerMetadataUtils'
 import {
   getCredentialRequestEncryption,
+  getJwkSigner,
+  getJwkSignerKey,
+  getPublishedJwk,
+  getThumbprintKid,
   selectCredentialRequestEncryption,
   supportedResponseEncryptionContentAlgorithms,
   supportedResponseEncryptionKeyAgreementAlgorithms,
+  withKmsBackend,
 } from '../shared/utils'
 import { OpenId4VcHolderModuleConfig } from './OpenId4VcHolderModuleConfig'
 import type {
@@ -83,6 +91,7 @@ import type {
   OpenId4VciDeferredCredentialRequestOptions,
   OpenId4VciDeferredCredentialResponse,
   OpenId4VciDpopRequestOptions,
+  OpenId4VciKmsKeyIdMappingValue,
   OpenId4VciProofOfPossessionRequirements,
   OpenId4VciResolvedAuthorizationRequest,
   OpenId4VciResolvedCredentialOffer,
@@ -96,8 +105,17 @@ import type {
 } from './OpenId4VciHolderServiceOptions'
 import { openId4VciSupportedCredentialFormats } from './OpenId4VciHolderServiceOptions'
 
+interface ClientOptions {
+  clientAttestation?: string
+  clientAttestationKey?: Kms.PublicJwk
+  clientId?: string
+  dpopBoundClientAttestation?: boolean
+  decryptionKeys?: Record<string, Kms.KmsKeyReference>
+}
+
 interface CredentialResponseEncryptionKey {
   keyId: string
+  backend: string
   publicJwk: Kms.KmsJwkPublic
   enc: string
 }
@@ -175,6 +193,7 @@ export class OpenId4VciHolderService {
     const client = this.getClient(agentContext, {
       clientId: authCodeFlowOptions.clientId,
       clientAttestation: authCodeFlowOptions.walletAttestationJwt,
+      clientAttestationKey: authCodeFlowOptions.walletAttestationKey,
     })
 
     // If scope is not provided, we request scope for all offered credentials
@@ -203,7 +222,11 @@ export class OpenId4VciHolderService {
     // is no combined proof at PAR/authorization requests); committing the instance key here (as `dpop_jkt`)
     // lets the token endpoint use the DPoP-bound method with the same key.
     const dpopBoundClientAttestationKey = isDpopSupported.supported
-      ? this.getDpopBoundClientAttestationKey(authCodeFlowOptions.walletAttestationJwt, authorizationServerMetadata)
+      ? this.getDpopBoundClientAttestationKey(
+          authCodeFlowOptions.walletAttestationJwt,
+          authCodeFlowOptions.walletAttestationKey,
+          authorizationServerMetadata
+        )
       : undefined
     const dpop = isDpopSupported.supported
       ? await getDpopOptions(agentContext, {
@@ -241,7 +264,7 @@ export class OpenId4VciHolderService {
         dpop: dpop
           ? {
               alg: dpop.signer.alg as Kms.KnownJwaSignatureAlgorithm,
-              jwk: Kms.PublicJwk.fromUnknown(dpop.signer.publicJwk),
+              jwk: getJwkSignerKey(dpop.signer),
               nonce: authorizationResult.dpop?.nonce,
             }
           : undefined,
@@ -256,7 +279,7 @@ export class OpenId4VciHolderService {
       dpop: dpop
         ? {
             alg: dpop.signer.alg as Kms.KnownJwaSignatureAlgorithm,
-            jwk: Kms.PublicJwk.fromUnknown(dpop.signer.publicJwk),
+            jwk: getJwkSignerKey(dpop.signer),
             nonce: authorizationResult.dpop?.nonce,
           }
         : undefined,
@@ -290,6 +313,7 @@ export class OpenId4VciHolderService {
   }> {
     const client = this.getClient(agentContext, {
       clientAttestation: options.walletAttestationJwt,
+      clientAttestationKey: options.walletAttestationKey,
     })
     const dpop = options.dpop
       ? await getDpopOptions(agentContext, {
@@ -312,7 +336,7 @@ export class OpenId4VciHolderService {
       dpop: dpop
         ? {
             alg: dpop.signer.alg as Kms.KnownJwaSignatureAlgorithm,
-            jwk: Kms.PublicJwk.fromUnknown(dpop.signer.publicJwk),
+            jwk: getJwkSignerKey(dpop.signer),
             nonce: dpopResult?.nonce,
           }
         : undefined,
@@ -375,7 +399,11 @@ export class OpenId4VciHolderService {
     // and to the authorization-code flow when the DPoP key committed at the authorization request
     // (`options.dpop`) is the client instance key.
     const instanceKey = isDpopSupported.supported
-      ? this.getDpopBoundClientAttestationKey(options.walletAttestationJwt, authorizationServerMetadata)
+      ? this.getDpopBoundClientAttestationKey(
+          options.walletAttestationJwt,
+          options.walletAttestationKey,
+          authorizationServerMetadata
+        )
       : undefined
     const dpopBoundClientAttestationKey =
       instanceKey && (!options.dpop || options.dpop.jwk.fingerprint === instanceKey.fingerprint)
@@ -384,6 +412,7 @@ export class OpenId4VciHolderService {
 
     const client = this.getClient(agentContext, {
       clientAttestation: options.walletAttestationJwt,
+      clientAttestationKey: options.walletAttestationKey,
       clientId: 'clientId' in options ? options.clientId : undefined,
       dpopBoundClientAttestation: dpopBoundClientAttestationKey !== undefined,
     })
@@ -439,12 +468,12 @@ export class OpenId4VciHolderService {
       dpop: dpopBoundSigner
         ? {
             alg: dpopBoundSigner.signer.alg as Kms.KnownJwaSignatureAlgorithm,
-            jwk: Kms.PublicJwk.fromUnknown(dpopBoundSigner.signer.publicJwk),
+            jwk: getJwkSignerKey(dpopBoundSigner.signer),
           }
         : dpop
           ? {
               alg: dpop.signer.alg as Kms.KnownJwaSignatureAlgorithm,
-              jwk: Kms.PublicJwk.fromUnknown(dpop.signer.publicJwk),
+              jwk: getJwkSignerKey(dpop.signer),
               nonce: result.dpop?.nonce,
             }
           : undefined,
@@ -461,6 +490,7 @@ export class OpenId4VciHolderService {
   > {
     const oauth2Client = this.getOauth2Client(agentContext, {
       clientAttestation: options.walletAttestationJwt,
+      clientAttestationKey: options.walletAttestationKey,
       clientId: options.clientId,
     })
 
@@ -488,7 +518,7 @@ export class OpenId4VciHolderService {
       dpop: dpop
         ? {
             alg: dpop.signer.alg as Kms.KnownJwaSignatureAlgorithm,
-            jwk: Kms.PublicJwk.fromUnknown(dpop.signer.publicJwk),
+            jwk: getJwkSignerKey(dpop.signer),
             nonce: result.dpop?.nonce,
           }
         : undefined,
@@ -520,7 +550,8 @@ export class OpenId4VciHolderService {
       allowedProofOfPossessionSignatureAlgorithms,
       credentialResponseEncryption: credentialResponseEncryptionMode,
     } = acceptCredentialOfferOptions
-    const client = this.getClient(agentContext)
+    const responseDecryptionKeys: Record<string, Kms.KmsKeyReference> = {}
+    const client = this.getClient(agentContext, { decryptionKeys: responseDecryptionKeys })
 
     if (credentialConfigurationIds?.length === 0) {
       throw new CredoError(`'credentialConfigurationIds' may not be empty`)
@@ -615,7 +646,7 @@ export class OpenId4VciHolderService {
             : undefined
 
         const credentialResponseEncryption = responseEncryptionEnc
-          ? await this.createCredentialResponseEncryption(agentContext, responseEncryptionEnc)
+          ? await this.createCredentialResponseEncryption(agentContext, responseEncryptionEnc, responseDecryptionKeys)
           : undefined
         if (credentialResponseEncryption) responseEncryptions.push(credentialResponseEncryption)
 
@@ -724,7 +755,8 @@ export class OpenId4VciHolderService {
       jwkThumbprintKmsKeyIdMapping,
       credentialResponseEncryption: credentialResponseEncryptionMode,
     } = options
-    const client = this.getClient(agentContext)
+    const responseDecryptionKeys: Record<string, Kms.KmsKeyReference> = {}
+    const client = this.getClient(agentContext, { decryptionKeys: responseDecryptionKeys })
 
     const receivedCredentials: Array<OpenId4VciCredentialResponse> = []
     const deferredCredentials: Array<OpenId4VciDeferredCredentialResponse> = []
@@ -742,7 +774,7 @@ export class OpenId4VciHolderService {
       ? this.getCredentialResponseEncryptionEnc(agentContext, issuerMetadata, credentialResponseEncryptionMode)
       : undefined
     const credentialResponseEncryption = responseEncryptionEnc
-      ? await this.createCredentialResponseEncryption(agentContext, responseEncryptionEnc)
+      ? await this.createCredentialResponseEncryption(agentContext, responseEncryptionEnc, responseDecryptionKeys)
       : undefined
 
     try {
@@ -890,8 +922,6 @@ export class OpenId4VciHolderService {
       cNonce: options.cNonce,
     })
 
-    const client = this.getClient(agentContext)
-
     // Make sure the issuer of proof of possession is valid according to openid issuer metadata
     if (credentialBinding.method === 'did') {
       if (!proofTypes.jwt) {
@@ -966,6 +996,7 @@ export class OpenId4VciHolderService {
         throw new CredoError('Expected all did urls to point to the same key type')
       }
 
+      const client = this.getClient(agentContext)
       return {
         proofs: {
           jwt: await Promise.all(
@@ -974,12 +1005,10 @@ export class OpenId4VciHolderService {
                 .createCredentialRequestJwtProof({
                   credentialConfigurationId: configurationId,
                   issuerMetadata: options.metadata,
-                  signer: {
-                    method: 'did',
-                    didUrl: key.didUrl,
-                    alg: algorithm,
-                    kid: key.jwk.keyId,
-                  },
+                  signer: withKmsBackend(
+                    { method: 'did', didUrl: key.didUrl, alg: algorithm, kid: key.jwk.keyId },
+                    key.jwk.kmsBackend
+                  ),
                   nonce: options.cNonce,
                   clientId: options.clientId,
                 })
@@ -1047,9 +1076,13 @@ export class OpenId4VciHolderService {
       }
 
       const jwkThumbprintKmsKeyIdMapping = Object.fromEntries(
-        credentialBinding.keys.map((jwk) => [TypedArrayEncoder.toBase64(jwk.getJwkThumbprint()), jwk.keyId])
+        credentialBinding.keys.map((jwk): [string, OpenId4VciKmsKeyIdMappingValue] => [
+          TypedArrayEncoder.toBase64(jwk.getJwkThumbprint()),
+          jwk.kmsBackend ? { kmsKeyId: jwk.keyId, kmsBackend: jwk.kmsBackend } : jwk.keyId,
+        ])
       )
 
+      const client = this.getClient(agentContext)
       return {
         jwkThumbprintKmsKeyIdMapping,
         proofs: {
@@ -1059,13 +1092,7 @@ export class OpenId4VciHolderService {
                 .createCredentialRequestJwtProof({
                   credentialConfigurationId: configurationId,
                   issuerMetadata: options.metadata,
-                  signer: {
-                    method: 'jwk',
-                    // There's no need to include the kid in the jwk sent to the issuer, we only store the key id internally
-                    publicJwk: jwk.toJson({ includeKid: false }) as Jwk,
-                    alg: algorithm,
-                    kid: jwk.hasKeyId ? jwk.keyId : undefined,
-                  },
+                  signer: getJwkSigner(jwk, algorithm),
                   nonce: options.cNonce,
                   clientId: options.clientId,
                 })
@@ -1087,13 +1114,17 @@ export class OpenId4VciHolderService {
         )
       }
 
-      // NOTE: for now we require the attested_keys to include the `kid`. If that's not the case
-      // it won't work. We can adjust this later to allow separately providing the jwkThumbprintKmsKeyIdMapping
+      const attestedKeys = payload.attested_keys.map((jwk) => {
+        const attestedKey = Kms.PublicJwk.fromUnknown(jwk)
+        const key = credentialBinding.keys.find((key) => key.equals(attestedKey))
+        if (!key) throw new CredoError(`No key in 'keys' matches attested key ${getThumbprintKid(attestedKey)}.`)
+        return key
+      })
       const jwkThumbprintKmsKeyIdMapping = Object.fromEntries(
-        payload.attested_keys.map((jwk) => {
-          const jwkInstance = Kms.PublicJwk.fromUnknown(jwk)
-          return [TypedArrayEncoder.toBase64(jwkInstance.getJwkThumbprint()), jwkInstance.keyId]
-        })
+        attestedKeys.map((key): [string, OpenId4VciKmsKeyIdMappingValue] => [
+          TypedArrayEncoder.toBase64(key.getJwkThumbprint()),
+          key.kmsBackend ? { kmsKeyId: key.keyId, kmsBackend: key.kmsBackend } : key.keyId,
+        ])
       )
 
       // TODO: check nonce matches cNonce. However you could separately fetch the nonce endpoint
@@ -1113,22 +1144,18 @@ export class OpenId4VciHolderService {
         // To prevent errors we use the nonce from the key attestation if present, also for the jwt proof
         // It might be that during the creation on the key attestation the nonce endpoint was fetched separately.
         const nonce = payload.nonce ?? options.cNonce
-        const jwk = Kms.PublicJwk.fromUnknown(payload.attested_keys[0])
+        const [jwk] = attestedKeys
 
         return {
           jwkThumbprintKmsKeyIdMapping,
           proofs: {
             jwt: [
-              await client
+              await this.getClient(agentContext)
                 .createCredentialRequestJwtProof({
                   credentialConfigurationId: configurationId,
                   issuerMetadata: options.metadata,
-                  signer: {
-                    method: 'jwk',
-                    publicJwk: payload.attested_keys[0],
-                    // TODO: we should probably use the 'alg' from the jwk
-                    alg: jwk.supportedSignatureAlgorithms[0],
-                  },
+                  // TODO: we should probably use the 'alg' from the jwk
+                  signer: getJwkSigner(jwk, jwk.supportedSignatureAlgorithms[0]),
                   keyAttestationJwt: credentialBinding.keyAttestationJwt,
                   nonce,
                   clientId: options.clientId,
@@ -1285,7 +1312,7 @@ export class OpenId4VciHolderService {
       format: OpenId4VciCredentialFormatProfile
       credentialConfigurationId: string
       credentialConfiguration: OpenId4VciCredentialConfigurationSupportedWithFormats
-      jwkThumbprintKmsKeyIdMapping?: Record<string, string>
+      jwkThumbprintKmsKeyIdMapping?: Record<string, OpenId4VciKmsKeyIdMappingValue>
     }
   ): Promise<OpenId4VciCredentialResponse> {
     const { verifyCredentialStatus, credentialConfigurationId, credentialConfiguration } = options
@@ -1327,14 +1354,15 @@ export class OpenId4VciHolderService {
             // Link key id with credential
             if (result.sdJwtVc?.holder?.method === 'jwk') {
               const jwkThumbprint = TypedArrayEncoder.toBase64(result.sdJwtVc.holder.jwk.getJwkThumbprint())
-              const kmsKeyId = options.jwkThumbprintKmsKeyIdMapping?.[jwkThumbprint]
-              if (!kmsKeyId) {
+              const kmsKey = options.jwkThumbprintKmsKeyIdMapping?.[jwkThumbprint]
+              if (!kmsKey) {
                 throw new CredoError(
                   `Missing kmsKeyId for jwk with thumbprint ${jwkThumbprint}. A credential was issued for a key that was not in the credential request.`
                 )
               }
 
-              result.sdJwtVc.kmsKeyId = kmsKeyId
+              result.sdJwtVc.kmsKeyId = typeof kmsKey === 'string' ? kmsKey : kmsKey.kmsKeyId
+              result.sdJwtVc.kmsBackend = typeof kmsKey === 'string' ? undefined : kmsKey.kmsBackend
             }
 
             return result
@@ -1351,11 +1379,26 @@ export class OpenId4VciHolderService {
           )
         }
 
+        // A vct that extends the vct of the configuration is accepted. Type metadata is only fetched for the first
+        // credential, so only the credentials with its vct can extend it.
+        const [{ sdJwtVc: firstSdJwtVc, typeMetadataChain }] = verificationResults
+        const acceptedVcts = typeMetadataChain?.some(({ vct }) => vct === credentialConfiguration.vct)
+          ? [credentialConfiguration.vct, firstSdJwtVc.payload.vct]
+          : [credentialConfiguration.vct]
+        for (const { sdJwtVc } of verificationResults) {
+          if (!acceptedVcts.includes(sdJwtVc.payload.vct)) {
+            throw new CredoError(
+              `Expected the credential vct to be the vct of the credential configuration, '${credentialConfiguration.vct}', or one that extends it, received '${sdJwtVc.payload.vct}'.`
+            )
+          }
+        }
+
         return {
           record: new SdJwtVcRecord({
             credentialInstances: verificationResults.map((r) => ({
               compactSdJwtVc: r.sdJwtVc.compact,
               kmsKeyId: r.sdJwtVc.kmsKeyId,
+              kmsBackend: r.sdJwtVc.kmsBackend,
             })) as SdJwtVcRecordInstances,
             typeMetadata: verificationResults[0].sdJwtVc.typeMetadata,
             typeMetadataChain: verificationResults[0].typeMetadataChain,
@@ -1369,6 +1412,7 @@ export class OpenId4VciHolderService {
       const result = await Promise.all(
         credentials.map(async (c) => {
           const credential = W3cV2SdJwtVerifiableCredential.fromCompact(c)
+          assertW3cCredentialTypeMatchesConfiguration(credential.resolvedCredential.type, credentialConfiguration)
           const result = await this.w3cV2CredentialService.verifyCredential(agentContext, {
             credential,
           })
@@ -1414,6 +1458,7 @@ export class OpenId4VciHolderService {
       const result = await Promise.all(
         credentials.map(async (c) => {
           const credential = W3cJwtVerifiableCredential.fromSerializedJwt(c)
+          assertW3cCredentialTypeMatchesConfiguration(credential.type, credentialConfiguration)
           const result = await this.w3cCredentialService.verifyCredential(agentContext, {
             credential,
             verifyCredentialStatus,
@@ -1457,6 +1502,7 @@ export class OpenId4VciHolderService {
       const result = await Promise.all(
         credentials.map(async (c) => {
           const credential = W3cJsonLdVerifiableCredential.fromJson(c)
+          assertW3cCredentialTypeMatchesConfiguration(credential.type, credentialConfiguration)
           const result = await this.w3cCredentialService.verifyCredential(agentContext, {
             credential,
             verifyCredentialStatus,
@@ -1508,11 +1554,16 @@ export class OpenId4VciHolderService {
       const result = await Promise.all(
         credentials.map(async (credential) => {
           const mdoc = Mdoc.fromBase64Url(credential)
+          if (mdoc.docType !== credentialConfiguration.doctype) {
+            throw new CredoError(
+              `Expected the credential doctype to be the doctype of the credential configuration, '${credentialConfiguration.doctype}', received '${mdoc.docType}'.`
+            )
+          }
           const result = await mdocApi.verify(mdoc, {})
 
           const jwkThumbprint = TypedArrayEncoder.toBase64(mdoc.deviceKey.getJwkThumbprint())
-          const kmsKeyId = options.jwkThumbprintKmsKeyIdMapping?.[jwkThumbprint]
-          if (!kmsKeyId) {
+          const kmsKey = options.jwkThumbprintKmsKeyIdMapping?.[jwkThumbprint]
+          if (!kmsKey) {
             throw new CredoError(
               `Missing kmsKeyId for jwk with thumbprint ${jwkThumbprint}. A credential was issued for a key that was not in the credential request.`
             )
@@ -1521,7 +1572,8 @@ export class OpenId4VciHolderService {
           return {
             result,
             issuerSignedBase64Url: credential,
-            kmsKeyId,
+            kmsKeyId: typeof kmsKey === 'string' ? kmsKey : kmsKey.kmsKeyId,
+            kmsBackend: typeof kmsKey === 'string' ? undefined : kmsKey.kmsBackend,
           }
         })
       )
@@ -1538,9 +1590,10 @@ export class OpenId4VciHolderService {
 
       return {
         record: new MdocRecord({
-          credentialInstances: result.map(({ issuerSignedBase64Url, kmsKeyId }) => ({
+          credentialInstances: result.map(({ issuerSignedBase64Url, kmsKeyId, kmsBackend }) => ({
             issuerSignedBase64Url,
             kmsKeyId,
+            kmsBackend,
           })) as MdocRecordInstances,
         }),
         notificationId,
@@ -1556,11 +1609,31 @@ export class OpenId4VciHolderService {
     agentContext: AgentContext,
     {
       clientAttestation,
+      clientAttestationKey,
       clientId,
       dpopBoundClientAttestation,
-    }: { clientAttestation?: string; clientId?: string; dpopBoundClientAttestation?: boolean } = {}
+      decryptionKeys,
+    }: ClientOptions = {}
   ) {
-    const callbacks = getOid4vcCallbacks(agentContext)
+    const oid4vcCallbacks = getOid4vcCallbacks(agentContext, { decryptionKeys })
+    const attestationKey = clientAttestation
+      ? this.getWalletAttestationKey(clientAttestation, clientAttestationKey)
+      : undefined
+
+    // oauth2 builds the client attestation PoP and DPoP-bound signers from the attestation `cnf.jwk`, so they are swapped
+    // for the attestation key here. This can become a plain signer with `context` once oauth2 accepts one.
+    const callbacks = {
+      ...oid4vcCallbacks,
+      signJwt: (signer, options) =>
+        oid4vcCallbacks.signJwt(
+          attestationKey &&
+            signer.method === 'jwk' &&
+            attestationKey.equals(Kms.PublicJwk.fromUnknown(signer.publicJwk))
+            ? getJwkSigner(attestationKey, signer.alg)
+            : signer,
+          options
+        ),
+    } satisfies Partial<CallbackContext>
 
     return {
       ...callbacks,
@@ -1638,10 +1711,7 @@ export class OpenId4VciHolderService {
     } satisfies Partial<CallbackContext>
   }
 
-  private getClient(
-    agentContext: AgentContext,
-    options: { clientAttestation?: string; clientId?: string; dpopBoundClientAttestation?: boolean } = {}
-  ) {
+  private getClient(agentContext: AgentContext, options: ClientOptions = {}) {
     return new Openid4vciClient({
       callbacks: this.getCallbacks(agentContext, options),
     })
@@ -1691,21 +1761,26 @@ export class OpenId4VciHolderService {
     return enc
   }
 
+  /**
+   * @param decryptionKeys the keys of the client's decrypt callback by published `kid`, the new key is added to it
+   */
   private async createCredentialResponseEncryption(
     agentContext: AgentContext,
-    enc: string
+    enc: string,
+    decryptionKeys: Record<string, Kms.KmsKeyReference>
   ): Promise<CredentialResponseEncryptionKey> {
-    const { keyId, publicJwk } = await agentContext
+    const { keyId, publicJwk, backend } = await agentContext
       .resolve(Kms.KeyManagementApi)
       .createKey({ type: { kty: 'EC', crv: 'P-256' } })
-    return { keyId, publicJwk, enc }
+    decryptionKeys[getThumbprintKid(publicJwk)] = { keyId, kmsBackend: backend }
+    return { keyId, backend, publicJwk, enc }
   }
 
   private getCredentialResponseEncryptionParameters(
     encryption: CredentialResponseEncryptionKey
   ): CredentialResponseEncryption {
     return {
-      jwk: { ...encryption.publicJwk, kid: encryption.keyId, alg: 'ECDH-ES', use: 'enc' },
+      jwk: { ...getPublishedJwk(encryption.publicJwk), alg: 'ECDH-ES', use: 'enc' },
       enc: encryption.enc,
     }
   }
@@ -1717,16 +1792,13 @@ export class OpenId4VciHolderService {
     if (!encryption) return
     await agentContext
       .resolve(Kms.KeyManagementApi)
-      .deleteKey({ keyId: encryption.keyId })
+      .deleteKey({ keyId: encryption.keyId, backend: encryption.backend })
       .catch((error) => {
         this.logger.error('Unable to delete credential response encryption key', { error })
       })
   }
 
-  private getOauth2Client(
-    agentContext: AgentContext,
-    options?: { clientAttestation?: string; clientId?: string; dpopBoundClientAttestation?: boolean }
-  ) {
+  private getOauth2Client(agentContext: AgentContext, options?: ClientOptions) {
     return new Oauth2Client({
       callbacks: options ? this.getCallbacks(agentContext, options) : getOid4vcCallbacks(agentContext),
     })
@@ -1739,6 +1811,7 @@ export class OpenId4VciHolderService {
    */
   private getDpopBoundClientAttestationKey(
     clientAttestationJwt: string | undefined,
+    clientAttestationKey: Kms.PublicJwk | undefined,
     authorizationServerMetadata: { token_endpoint_auth_methods_supported?: string[] }
   ): Kms.PublicJwk | undefined {
     if (!clientAttestationJwt) return undefined
@@ -1750,10 +1823,24 @@ export class OpenId4VciHolderService {
       return undefined
     }
 
-    const { payload } = decodeJwt({ jwt: clientAttestationJwt })
+    return this.getWalletAttestationKey(clientAttestationJwt, clientAttestationKey)
+  }
+
+  /**
+   * The key of the wallet attestation `cnf.jwk`, with the KMS key id and backend of `walletAttestationKey`.
+   */
+  private getWalletAttestationKey(walletAttestationJwt: string, walletAttestationKey: Kms.PublicJwk | undefined) {
+    const { payload } = decodeJwt({ jwt: walletAttestationJwt })
     const cnfJwk = (payload.cnf as { jwk?: Record<string, unknown> } | undefined)?.jwk
     if (!cnfJwk) return undefined
 
-    return Kms.PublicJwk.fromUnknown(cnfJwk)
+    const attestedKey = Kms.PublicJwk.fromUnknown(cnfJwk)
+    // Fallback for apps that don't pass `walletAttestationKey`: Credo reads the `cnf.jwk` `kid` as its KMS key id
+    if (!walletAttestationKey) return attestedKey
+
+    if (!walletAttestationKey.equals(attestedKey)) {
+      throw new CredoError(`The 'walletAttestationKey' does not match the 'cnf.jwk' of the wallet attestation.`)
+    }
+    return walletAttestationKey
   }
 }
