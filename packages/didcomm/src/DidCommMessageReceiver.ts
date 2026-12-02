@@ -311,11 +311,7 @@ export class DidCommMessageReceiver {
     if (
       authenticatedSenderDid &&
       peerConnection?.isReady &&
-      (await updateDidPeer4ShortFormState(
-        agentContext,
-        peerConnection,
-        decryptedMessage.addressedByShortFormDid ? recipientDid : undefined
-      ))
+      (await updateDidPeer4ShortFormState(agentContext, peerConnection, decryptedMessage.wireTo))
     ) {
       await this.connectionService.update(agentContext, peerConnection)
     }

@@ -17,8 +17,8 @@ export interface DecryptedDidCommEnvelope {
   authenticatedSenderDid?: string
   /** DIDComm v2: our DID the envelope was addressed to. */
   recipientDid?: string
-  /** DIDComm v2: the authenticated sender named our did:peer:4 by its short form in `to`. */
-  addressedByShortFormDid?: boolean
+  /** DIDComm v2: `to` as the sender wrote it. `plaintextMessage` has our DID in the form of its record. */
+  wireTo?: string[]
 }
 
 export interface DidCommReturnRouteOptions {

@@ -37,17 +37,31 @@ const RECEIVED_DID_RECORD_ID_NAMESPACE = 'a2f0c6f4-0f4c-4d5e-9d53-6a1c2d0f7b11'
  *    form of the peer as a second entry. A peer that does not know the short form ignores that entry.
  * 2. The peer names our current DID by its short form in `to`. That is its acknowledgement: it has stored
  *    our DID and reads short forms. From then on `from`, `skid`, `kid` and `to` have only the short form.
+ *
+ * @returns the forms that a message for the peer of the connection uses. A field that is not there keeps
+ * the form that the message has without this function.
  */
-export function getDidPeer4ShortFormUse(connection?: DidCommConnectionRecord): {
-  /** Name the peer by its short form in `to` */
-  to: boolean
-  /** Name both DIDs by only their short form in `from`, `skid`, `kid` and `to` */
-  keys: boolean
+export function getDidPeer4Addressing(connection?: DidCommConnectionRecord): {
+  /** Our DID, for `from` and `skid` */
+  ourDid?: string
+  /** The DID of the peer, for `kid` */
+  theirDid?: string
+  /** The DID of the peer, for `to` */
+  to?: string[]
 } {
   const state = connection?.metadata.get(DidCommConnectionMetadataKeys.DidPeer4ShortForm)
+  const { did, theirDid } = connection ?? {}
+
   // A rotation of the DID of the peer or of our DID makes the state stale, until the two steps happen again
-  const to = Boolean(connection?.theirDid && state?.theirDid === connection.theirDid)
-  return { to, keys: to && Boolean(connection?.did && state?.ourDid === connection.did) }
+  const theirShortDid =
+    theirDid && state?.theirDid === theirDid ? getDidPeer4ShortFormForEquivalence(theirDid) : undefined
+  if (!theirDid || !theirShortDid || theirShortDid === theirDid) return {}
+
+  const ourShortDid = did && state?.ourDid === did ? getDidPeer4ShortFormForEquivalence(did) : undefined
+  // `to` MUST have the DID of each recipient kid, so the short form is a second entry while the kid is long
+  if (!ourShortDid) return { to: [theirDid, theirShortDid] }
+
+  return { ourDid: ourShortDid, theirDid: theirShortDid, to: [theirShortDid] }
 }
 
 /**
@@ -59,8 +73,8 @@ export function getDidPeer4ShortFormUse(connection?: DidCommConnectionRecord): {
 export async function updateDidPeer4ShortFormState(
   agentContext: AgentContext,
   connection: DidCommConnectionRecord,
-  /** Our DID that the message named by its short form in `to`, when it did */
-  acknowledgedDid?: string
+  /** `to` of the message, as the peer wrote it */
+  wireTo?: string[]
 ): Promise<boolean> {
   const { did, theirDid } = connection
   if (!theirDid || !getDidPeer4ShortFormForEquivalence(theirDid) || isShortFormDidPeer4(theirDid)) return false
@@ -72,10 +86,11 @@ export async function updateDidPeer4ShortFormState(
     await storeReceivedPeerDid(agentContext, theirDid)
     next.theirDid = theirDid
   }
-  // A message that the peer sent before a rotation of our DID acknowledges the earlier DID, not this one
-  if (acknowledgedDid && did && areEquivalentDidPeer4Forms(acknowledgedDid, did) && state.ourDid !== did) {
-    next.ourDid = did
-  }
+  // The acknowledgement is the short form of our current DID in `to`. The long form does not tell that the
+  // peer reads short forms, and a message that the peer sent before a rotation of our DID names the earlier DID.
+  const acknowledged =
+    did !== undefined && wireTo?.some((to) => isShortFormDidPeer4(to) && areEquivalentDidPeer4Forms(to, did))
+  if (acknowledged && state.ourDid !== did) next.ourDid = did
 
   if (next.theirDid === state.theirDid && next.ourDid === state.ourDid) return false
 
