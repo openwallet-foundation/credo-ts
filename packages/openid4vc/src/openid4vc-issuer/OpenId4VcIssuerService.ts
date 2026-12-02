@@ -66,6 +66,7 @@ import { keyAttestationLevelSatisfies, OpenId4VciCredentialFormatProfile } from 
 import { dynamicOid4vciClientAuthentication, getOid4vcCallbacks } from '../shared/callbacks'
 import { getDpopOptions } from '../shared/dpop'
 import {
+  assertW3cCredentialTypeMatchesConfiguration,
   getCredentialConfigurationsSupportedForScopes,
   getOfferedCredentials,
   getScopesFromCredentialConfigurationsSupported,
@@ -91,6 +92,7 @@ import { OpenId4VcIssuanceSessionState } from './OpenId4VcIssuanceSessionState'
 import { type OpenId4VcIssuanceSessionStateChangedEvent, OpenId4VcIssuerEvents } from './OpenId4VcIssuerEvents'
 import { OpenId4VcIssuerModuleConfig } from './OpenId4VcIssuerModuleConfig'
 import type {
+  OpenId4VcDpopRequirement,
   OpenId4VciAccessTokenSigner,
   OpenId4VciAuthorizationCodeFlowConfig,
   OpenId4VciCreateCredentialOfferOptions,
@@ -419,8 +421,8 @@ export class OpenId4VcIssuerService {
           authorizationFlow: 'external',
           credentialConfigurationIds: Object.keys(requestedCredentialConfigurations),
         },
-        // The legacy dynamic issuance session honors the global `dpopRequired` config.
-        requireDpop: this.openId4VcIssuerConfig.dpopRequired,
+        // The legacy dynamic issuance session honors the global token endpoint DPoP requirement.
+        requireDpop: this.openId4VcIssuerConfig.dpopRequired !== false,
       })
     }
 
@@ -497,11 +499,11 @@ export class OpenId4VcIssuerService {
       accessTokenPayload?: AccessTokenProfileJwtPayload | TokenIntrospectionResponse
 
       /**
-       * Whether DPoP is required for the session. Only used for the legacy `external` flow fallback
-       * based on the deprecated `allowDynamicIssuanceSessions` config (for the other flows DPoP is
-       * configured through the session options).
+       * DPoP policy for the session. Only used for the legacy `external` flow fallback based on the
+       * deprecated `allowDynamicIssuanceSessions` config (for the other flows DPoP is configured through
+       * the session options).
        */
-      requireDpop?: boolean
+      requireDpop?: OpenId4VcDpopRequirement
     }
   ): Promise<OpenId4VcIssuanceSessionRecord> {
     const { issuer, sessionOptions, accessTokenPayload } = options
@@ -2397,18 +2399,27 @@ export class OpenId4VcIssuerService {
       )
     }
 
-    if (signOptions.format === ClaimFormat.JwtVc || signOptions.format === ClaimFormat.LdpVc) {
-      const oid4vciFormatMap: Record<string, ClaimFormat.JwtVc | ClaimFormat.LdpVc> = {
-        [OpenId4VciCredentialFormatProfile.JwtVcJson]: ClaimFormat.JwtVc,
-        [OpenId4VciCredentialFormatProfile.JwtVcJsonLd]: ClaimFormat.JwtVc,
-        [OpenId4VciCredentialFormatProfile.LdpVc]: ClaimFormat.LdpVc,
-      }
+    const claimFormats: Record<string, ClaimFormat> = {
+      [OpenId4VciCredentialFormatProfile.JwtVcJson]: ClaimFormat.JwtVc,
+      [OpenId4VciCredentialFormatProfile.JwtVcJsonLd]: ClaimFormat.JwtVc,
+      [OpenId4VciCredentialFormatProfile.LdpVc]: ClaimFormat.LdpVc,
+      [OpenId4VciCredentialFormatProfile.MsoMdoc]: ClaimFormat.MsoMdoc,
+      [OpenId4VciCredentialFormatProfile.SdJwtDc]: ClaimFormat.SdJwtDc,
+      // A vc+sd-jwt configuration with a vct is an SD-JWT VC, otherwise a W3C VC secured with SD-JWT
+      [OpenId4VciCredentialFormatProfile.SdJwtVc]: credentialConfiguration.vct
+        ? ClaimFormat.SdJwtDc
+        : ClaimFormat.SdJwtW3cVc,
+    }
+    const expectedClaimFormat = claimFormats[credentialConfiguration.format]
+    if (signOptions.format !== expectedClaimFormat) {
+      throw new CredoError(
+        `Invalid credential format returned by sign options. Expected '${expectedClaimFormat}', received '${signOptions.format}'.`
+      )
+    }
 
-      const expectedClaimFormat = oid4vciFormatMap[credentialConfiguration.format]
-      if (signOptions.format !== expectedClaimFormat) {
-        throw new CredoError(
-          `Invalid credential format returned by sign options. Expected '${expectedClaimFormat}', received '${signOptions.format}'.`
-        )
+    if (signOptions.format === ClaimFormat.JwtVc || signOptions.format === ClaimFormat.LdpVc) {
+      for (const { credential } of signOptions.credentials) {
+        assertW3cCredentialTypeMatchesConfiguration(credential.type, credentialConfiguration)
       }
 
       return {
@@ -2421,15 +2432,6 @@ export class OpenId4VcIssuerService {
       }
     }
     if (signOptions.format === ClaimFormat.SdJwtDc) {
-      if (
-        credentialConfiguration.format !== OpenId4VciCredentialFormatProfile.SdJwtVc &&
-        credentialConfiguration.format !== OpenId4VciCredentialFormatProfile.SdJwtDc
-      ) {
-        throw new CredoError(
-          `Invalid credential format returned by sign options. Expected '${ClaimFormat.SdJwtDc}', received '${signOptions.format}'.`
-        )
-      }
-
       if (!signOptions.credentials.every((c) => c.payload.vct === credentialConfiguration.vct)) {
         throw new CredoError(
           `One or more vct values of the offered credential(s) do not match the vct of the requested credential. Offered ${Array.from(
@@ -2447,7 +2449,10 @@ export class OpenId4VcIssuerService {
               .sign({
                 ...credential,
                 // Set header type based on the oid4vci format
-                headerType: credentialConfiguration.format,
+                headerType:
+                  credentialConfiguration.format === OpenId4VciCredentialFormatProfile.SdJwtVc
+                    ? OpenId4VciCredentialFormatProfile.SdJwtVc
+                    : OpenId4VciCredentialFormatProfile.SdJwtDc,
               })
               .then((signed) => signed.compact)
           )
@@ -2455,11 +2460,6 @@ export class OpenId4VcIssuerService {
       }
     }
     if (signOptions.format === ClaimFormat.MsoMdoc) {
-      if (signOptions.format !== credentialConfiguration.format) {
-        throw new CredoError(
-          `Invalid credential format returned by sign options. Expected '${credentialConfiguration.format}', received '${signOptions.format}'.`
-        )
-      }
       if (!signOptions.credentials.every((c) => c.docType === credentialConfiguration.doctype)) {
         throw new CredoError(
           `One or more doctype values of the offered credential(s) do not match the doctype of the requested credential. Offered ${Array.from(
@@ -2477,6 +2477,10 @@ export class OpenId4VcIssuerService {
       }
     }
     if (signOptions.format === ClaimFormat.SdJwtW3cVc) {
+      for (const { credential } of signOptions.credentials) {
+        assertW3cCredentialTypeMatchesConfiguration(credential.type, credentialConfiguration)
+      }
+
       return {
         format: credentialConfiguration.format,
         credentials: (await Promise.all(
@@ -2518,9 +2522,12 @@ export class OpenId4VcIssuerService {
   }
 
   // Refresh tokens are only issued bound to a DPoP key, as a wallet is a public client (RFC 9700 §2.2.2)
-  private assertRefreshTokensRequireDpop(options: { generateRefreshTokens?: boolean; requireDpop?: boolean }) {
+  private assertRefreshTokensRequireDpop(options: {
+    generateRefreshTokens?: boolean
+    requireDpop?: OpenId4VcDpopRequirement
+  }) {
     const generateRefreshTokens = options.generateRefreshTokens ?? this.openId4VcIssuerConfig.generateRefreshTokens
-    const requireDpop = options.requireDpop ?? this.openId4VcIssuerConfig.dpopRequired
+    const requireDpop = (options.requireDpop ?? this.openId4VcIssuerConfig.dpopRequired) !== false
 
     if (generateRefreshTokens && !requireDpop) {
       throw new CredoError(

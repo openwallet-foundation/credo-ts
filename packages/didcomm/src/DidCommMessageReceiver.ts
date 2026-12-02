@@ -77,6 +77,10 @@ interface ReceiveMessageProgress {
   unreadable: boolean
 }
 
+// The `to` header comes from the sender, so the entries that are not a string are dropped
+const getRecipientDids = (plaintextMessage: DidCommPlaintextMessage): string[] =>
+  Array.isArray(plaintextMessage.to) ? plaintextMessage.to.filter((did): did is string => typeof did === 'string') : []
+
 @injectable()
 export class DidCommMessageReceiver {
   private envelopeRegistry: DidCommEnvelopeRegistry
@@ -251,10 +255,34 @@ export class DidCommMessageReceiver {
         )
       }
     } else {
-      const to = Array.isArray(plaintextMessage.to) ? (plaintextMessage.to as string[]) : undefined
+      const to = getRecipientDids(plaintextMessage)
       const found = await this.findConnectionByDids(agentContext, signerDid, to)
+
+      // DIDComm v2.1 DID Rotation: messages sent before a rotation that arrive after it MUST be ignored
+      if (found && this.isSupersededTheirDid(found, signerDid)) {
+        this.logger.debug('Ignoring v2 signed message from a superseded peer DID', {
+          connectionId: found.id,
+          senderDid: signerDid,
+        })
+        return
+      }
+
+      // Nothing but `to` ties a signature to a recipient, so a message signed for someone else gets no connection:
+      // https://identity.foundation/didcomm-messaging/spec/v2.1/#didcomm-signed-messages
+      const isSignedForUs = [found?.did, ...(found?.previousDids ?? [])].some(
+        (ourDid) => ourDid !== undefined && to.some((did) => areEquivalentDidPeer4Forms(did, ourDid))
+      )
+      const signerIsPeer = found?.theirDid !== undefined && areEquivalentDidPeer4Forms(found.theirDid, signerDid)
       // As for encrypted messages, only a ready connection reaches the handlers
-      connection = found?.isReady ? found : undefined
+      connection = found?.isReady && signerIsPeer && isSignedForUs ? found : undefined
+      if (found && !connection) {
+        this.logger.debug('Processing v2 signed message without its connection', {
+          connectionId: found.id,
+          senderDid: signerDid,
+          signerIsPeer,
+          isSignedForUs,
+        })
+      }
     }
 
     const message = await this.markUnreadableOnError(progress, () =>
@@ -265,6 +293,7 @@ export class DidCommMessageReceiver {
       senderDid: signerDid,
       agentContext,
       receivedAt,
+      didcommVersion: 'v2',
     })
     await this.dispatcher.dispatch(messageContext)
   }
@@ -301,6 +330,7 @@ export class DidCommMessageReceiver {
     )
     // The peer that ends the relationship may authenticate as the DID it ends, so it is still the peer for this message
     const theirDidBeforeFromPrior = connection?.theirDid
+    const wasReadyBeforeFromPrior = connection?.isReady
 
     if (connection) {
       // DIDComm v2.1 DID Rotation: messages sent before a rotation that arrive after it MUST be ignored
@@ -335,8 +365,8 @@ export class DidCommMessageReceiver {
         }
       }
 
-      const inboundTo = Array.isArray(plaintextMessage.to) ? (plaintextMessage.to as string[]) : undefined
-      if (inboundTo?.length) {
+      const inboundTo = getRecipientDids(plaintextMessage)
+      if (inboundTo.length) {
         await didRotateV2Service.clearPendingRotationIfAcknowledged(agentContext, connection, inboundTo)
       }
     }
@@ -365,6 +395,9 @@ export class DidCommMessageReceiver {
       await this.outOfBandService.processHandshakeReuseV2(agentContext, peerConnection, message, recipientDid)
     }
 
+    // A termination in the from_prior abandons the connection, but the message that carries it is still handled
+    const terminatesConnection = Boolean(wasReadyBeforeFromPrior && peerConnection && !peerConnection.isReady)
+
     // A v1 envelope carries Ed25519 keys, a v2 envelope carries key agreement keys; the context names each kind
     const sender = splitEnvelopeKey(senderKey)
     const recipient = splitEnvelopeKey(recipientKey)
@@ -372,7 +405,8 @@ export class DidCommMessageReceiver {
       // Only make the connection available in message context if the connection is ready
       // To prevent unwanted usage of unready connections. Connections can still be retrieved from
       // Storage if the specific protocol allows an unready connection to be used.
-      connection: peerConnection?.isReady ? peerConnection : undefined,
+      connection: peerConnection && (peerConnection.isReady || terminatesConnection) ? peerConnection : undefined,
+      terminatesConnection,
       senderKey: sender.ed25519Key,
       recipientKey: recipient.ed25519Key,
       senderKeyAgreementKey: sender.keyAgreementKey,
@@ -382,6 +416,7 @@ export class DidCommMessageReceiver {
       agentContext,
       receivedAt,
       encryptedMessage,
+      didcommVersion: envelope.version,
     })
 
     // We want to save a session if there is a chance of returning outbound message via inbound transport.
@@ -491,7 +526,7 @@ export class DidCommMessageReceiver {
 
     // DIDComm v2: an anoncrypt `from` is unauthenticated, so only the authcrypt sender selects a connection.
     const from = authenticatedSenderDid
-    const to = Array.isArray(plaintextMessage.to) ? plaintextMessage.to : undefined
+    const to = getRecipientDids(plaintextMessage)
     const fromPriorJws = plaintextMessage.from_prior as string | undefined
 
     if (from !== undefined) {

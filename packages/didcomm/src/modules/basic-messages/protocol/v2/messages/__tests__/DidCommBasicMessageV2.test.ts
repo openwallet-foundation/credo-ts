@@ -22,6 +22,11 @@ describe('DidCommBasicMessageV2', () => {
     expect(msg.thread?.parentThreadId).toBe('parent-123')
   })
 
+  // The protocol defines a DIDComm v1 and a DIDComm v2 form: https://didcomm.org/basicmessage/2.0/
+  it('supports the two DIDComm versions', () => {
+    expect(new DidCommBasicMessageV2({ content: 'Hello' }).supportedDidCommVersions).toBeUndefined()
+  })
+
   it('accepts custom id and createdTime', () => {
     const msg = new DidCommBasicMessageV2({
       content: 'Hello',

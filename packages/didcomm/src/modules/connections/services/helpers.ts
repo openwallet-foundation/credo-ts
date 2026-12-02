@@ -82,7 +82,9 @@ export function toAbsoluteDidUrl(did: string, id: string): string {
 export function getServiceEndpointEntries(
   service: DidDocumentService
 ): Array<{ uri?: string; routingKeys?: string[] }> {
-  if (service.type === NewDidCommV2Service.type) {
+  // DIDComm v2.1 puts the uri and routingKeys in a serviceEndpoint object, or an array of them. DIDComm v2.0 uses the
+  // same type with a string serviceEndpoint and routingKeys beside it, so it is read like the older DIDComm type below
+  if (service.type === NewDidCommV2Service.type && typeof service.serviceEndpoint !== 'string') {
     const serviceEndpoint = (service as NewDidCommV2Service).serviceEndpoint
     return Array.isArray(serviceEndpoint) ? serviceEndpoint : [serviceEndpoint]
   }

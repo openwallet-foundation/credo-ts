@@ -1,4 +1,5 @@
 import { DidCommMessage } from '../../../DidCommMessage'
+import type { DidCommVersion } from '../../../util/didcommVersion'
 import { IsValidMessageType, parseMessageType } from '../../../util/messageType'
 
 export interface DidCommHandshakeReuseMessageOptions {
@@ -7,6 +8,8 @@ export interface DidCommHandshakeReuseMessageOptions {
 }
 
 export class DidCommHandshakeReuseMessage extends DidCommMessage {
+  public readonly supportedDidCommVersions: DidCommVersion[] = ['v1']
+
   public constructor(options: DidCommHandshakeReuseMessageOptions) {
     super()
 
