@@ -1,4 +1,5 @@
-import { JsonEncoder, utils } from '@credo-ts/core'
+import { getDidPeer4ShortFormForEquivalence, JsonEncoder, utils } from '@credo-ts/core'
+import { firstValueFrom } from 'rxjs'
 import { Agent } from '../../../core/src/agent/Agent'
 import { type EventReplaySubject, setupEventReplaySubjects } from '../../../core/tests'
 import {
@@ -12,11 +13,13 @@ import { DidCommDispatcher } from '../DidCommDispatcher'
 import { DidCommMessageReceiver } from '../DidCommMessageReceiver'
 import { DidCommMessageSender } from '../DidCommMessageSender'
 import { DidCommProblemReportV2Message } from '../messages'
+import { DidCommBasicMessageEventTypes } from '../modules/basic-messages/DidCommBasicMessageEvents'
 import { DidCommConnectionEventTypes } from '../modules/connections/DidCommConnectionEvents'
 import { DidCommDidRotateMessage, DidCommHangupMessage, DidCommTrustPingMessage } from '../modules/connections/messages'
 import { DidCommDidExchangeState } from '../modules/connections/models'
 import type { DidCommConnectionRecord } from '../modules/connections/repository'
-import { toAbsoluteDidUrl } from '../modules/connections/services/helpers'
+import { DidCommConnectionService } from '../modules/connections/services/DidCommConnectionService'
+import { toAbsoluteDidUrl, toDidUrlOfDid } from '../modules/connections/services/helpers'
 import { isDidCommV2EncryptedMessage, isDidCommV2SignedMessage } from '../util/didcommVersion'
 import { DidCommV2EnvelopeService, type DidCommV2PlaintextMessage } from '../v2'
 
@@ -30,12 +33,14 @@ const signAs = async (
   const signingKeyId = keys?.find((key) => authentication.id.endsWith(key.didDocumentRelativeKeyId))?.kmsKeyId
   if (!signingKeyId) throw new Error(`No authentication key in ${signerDid}`)
 
+  // `from` and `kid` name the signer in the form of `signerDid`, which can be the short form of a did:peer:4
+  const kid = toDidUrlOfDid(toAbsoluteDidUrl(didDocument.id, authentication.id), signerDid)
   return agent.dependencyManager
     .resolve(DidCommV2EnvelopeService)
     .signPlaintext(
       agent.context,
       { id: utils.uuid(), from: signerDid, ...message },
-      { key: { keyId: signingKeyId }, kid: toAbsoluteDidUrl(didDocument.id, authentication.id), alg: 'EdDSA' }
+      { key: { keyId: signingKeyId }, kid, alg: 'EdDSA' }
     )
 }
 
@@ -217,6 +222,41 @@ describe('DidCommMessageReceiver', () => {
         const [messageContext] = dispatch.mock.calls[0]
         expect(messageContext.connection?.id).toBe(bobAliceConnection.id)
         expect(messageContext.senderDid).toBe(aliceBobConnection.did)
+      })
+
+      it.each([
+        { name: 'our DID', signerShortForm: false },
+        { name: 'our DID and the DID of the signer', signerShortForm: true },
+      ])('goes with the connection when it names $name by the did:peer:4 short form', async ({ signerShortForm }) => {
+        const aliceDid = aliceBobConnection.did as string
+        const bobDid = bobAliceConnection.did as string
+        const aliceShortDid = getDidPeer4ShortFormForEquivalence(aliceDid) as string
+        const bobShortDid = getDidPeer4ShortFormForEquivalence(bobDid) as string
+        expect(aliceShortDid).not.toBe(aliceDid)
+        expect(bobShortDid).not.toBe(bobDid)
+
+        // We resolve the short form of the signer from its long form, which we store with its first message
+        const firstMessage = firstValueFrom(
+          bobAgent.events.observable(DidCommBasicMessageEventTypes.DidCommBasicMessageV2StateChanged)
+        )
+        await aliceAgent.didcomm.basicMessages.sendMessage(aliceBobConnection.id, 'hello')
+        await firstMessage
+
+        const signed = await signAs(aliceAgent, signerShortForm ? aliceShortDid : aliceDid, {
+          ...ping,
+          to: [bobShortDid],
+        })
+        const dispatch = vi.spyOn(bobAgent.dependencyManager.resolve(DidCommDispatcher), 'dispatch').mockResolvedValue()
+        // Our DID from `to` selects the connection when several connections have the same peer DID
+        const findByDids = vi.spyOn(bobAgent.dependencyManager.resolve(DidCommConnectionService), 'findByDids')
+
+        await receive(signed)
+
+        const [messageContext] = dispatch.mock.calls[0]
+        expect(messageContext.connection?.id).toBe(bobAliceConnection.id)
+        // The handlers get the DIDs in the form of the connection record
+        expect(messageContext.senderDid).toBe(aliceDid)
+        expect(findByDids).toHaveBeenCalledWith(expect.anything(), { ourDid: bobDid, theirDid: aliceDid })
       })
 
       it.each([

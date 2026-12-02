@@ -17,6 +17,7 @@ import type {
   OpenId4VciMetadata,
 } from '../shared'
 import { OpenId4VciCredentialFormatProfile } from '../shared/models/OpenId4VciCredentialFormatProfile'
+import type { OpenId4VciNotificationEvent } from '../shared/models/OpenId4VciNotificationEvent'
 
 /**
  * A kms key id, or the key id with the kms backend that holds it.
@@ -56,13 +57,6 @@ export interface OpenId4VciDpopRequestOptions {
   alg: Kms.KnownJwaSignatureAlgorithm
   nonce?: string
 }
-
-/**
- * 'credential_accepted' The Credential was successfully stored in the Wallet.
- * 'credential_deleted' when the unsuccessful Credential issuance was caused by a user action.
- * 'credential_failure' otherwise.
- */
-export type OpenId4VciNotificationEvent = 'credential_accepted' | 'credential_failure' | 'credential_deleted'
 
 export type OpenId4VciRequestTokenResponse = {
   accessToken: string
@@ -168,6 +162,11 @@ export interface OpenId4VciSendNotificationOptions {
    * 'credential_failure' otherwise.
    */
   notificationEvent: OpenId4VciNotificationEvent
+
+  /**
+   * Human readable description of the event, sent as `event_description`
+   */
+  eventDescription?: string
 
   dpop?: OpenId4VciDpopRequestOptions
 }

@@ -1,4 +1,11 @@
-import { type BaseEvent, type DidDocumentKey, getDidPeer4ShortFormForEquivalence, Kms } from '@credo-ts/core'
+import {
+  type BaseEvent,
+  type DidDocumentKey,
+  DidRepository,
+  getDidPeer4ShortFormForEquivalence,
+  isShortFormDidPeer4,
+  Kms,
+} from '@credo-ts/core'
 import { first, firstValueFrom, timeout } from 'rxjs'
 import type { MockInstance } from 'vitest'
 import { Agent } from '../../../../../core/src/agent/Agent'
@@ -26,6 +33,7 @@ import {
 } from '../../../../../core/tests/helpers'
 import { DidCommMessageSender } from '../../../DidCommMessageSender'
 import { DidCommEnvelopeRegistry } from '../../../envelope'
+import { DidCommV2EnvelopeService, type DidCommV2PlaintextMessage } from '../../../v2'
 import { DidCommBasicMessageEventTypes } from '../../basic-messages'
 import {
   DidCommConnectionEventTypes,
@@ -35,6 +43,8 @@ import {
   DidCommTrustPingV2Message,
 } from '../../connections'
 import { InMemoryDidRegistry } from '../../connections/__tests__/InMemoryDidRegistry'
+import { DidCommConnectionMetadataKeys } from '../../connections/repository/DidCommConnectionMetadataTypes'
+import { DidCommConnectionService } from '../../connections/services/DidCommConnectionService'
 import { DidCommOutOfBandService } from '../DidCommOutOfBandService'
 import { type DidCommHandshakeReusedEvent, DidCommOutOfBandEventTypes, DidCommOutOfBandState } from '../domain'
 
@@ -212,6 +222,165 @@ describe('out of band implicit', () => {
     expect(
       await faberAgent.didcomm.basicMessages.findAllByQuery({ connectionId: faberConnections[0].id })
     ).toHaveLength(2)
+  })
+
+  test('v2 connection: the agents name each did:peer:4 by its short form after each one acknowledged the DID of the other', async () => {
+    const publicDid = await createInMemoryDid(faberAgent, 'rxjs:faber', { withKeyAgreement: true })
+    const [aliceMessageReplay] = setupEventReplaySubjects(
+      [aliceAgent],
+      [DidCommBasicMessageEventTypes.DidCommBasicMessageV2StateChanged]
+    )
+    const aliceSent = captureAuthcryptMessages(aliceAgent)
+    const faberSent = captureAuthcryptMessages(faberAgent)
+
+    try {
+      const { connectionRecord: aliceFaberConnection } = await aliceAgent.didcomm.oob.receiveImplicitInvitation({
+        did: publicDid,
+        didCommVersion: 'v2',
+        label: 'alice',
+      })
+      if (!aliceFaberConnection) throw new Error('Expected a connection')
+
+      // The inviter stores the DID of the invitee, so it adds the short form of the invitee to `to`
+      await aliceAgent.didcomm.basicMessages.sendMessage(aliceFaberConnection.id, 'short form first')
+      await waitForBasicMessageSubject(faberMessageReplay, { content: 'short form first' })
+      const [faberAliceConnection] = await faberAgent.didcomm.connections.findAllByQuery({ invitationDid: publicDid })
+      await faberAgent.didcomm.basicMessages.sendMessage(faberAliceConnection.id, 'short form second')
+      await waitForBasicMessageSubject(aliceMessageReplay, { content: 'short form second' })
+      expect(aliceSent.messages[0].forms).toEqual({ from: 'long', to: 'other', skid: 'long', kid: 'other' })
+      expect(faberSent.messages[0].forms).toEqual({ from: 'long', to: 'long+short', skid: 'long', kid: 'long' })
+
+      // The invitee saw its short form, so the inviter has stored its DID. From here on all DIDs are short
+      await aliceAgent.didcomm.basicMessages.sendMessage(aliceFaberConnection.id, 'short form third')
+      await waitForBasicMessageSubject(faberMessageReplay, { content: 'short form third' })
+      await faberAgent.didcomm.basicMessages.sendMessage(faberAliceConnection.id, 'short form fourth')
+      await waitForBasicMessageSubject(aliceMessageReplay, { content: 'short form fourth' })
+      const allShort = { from: 'short', to: 'short', skid: 'short', kid: 'short' }
+      expect(aliceSent.messages[1].forms).toEqual(allShort)
+      expect(faberSent.messages[1].forms).toEqual(allShort)
+      expect(faberSent.messages[1].size).toBeLessThan(faberSent.messages[0].size / 2)
+
+      // The records keep the long form, so the lookups of a connection by its DIDs do not change
+      const storedAliceConnection = await aliceAgent.didcomm.connections.getById(aliceFaberConnection.id)
+      const storedFaberConnection = await faberAgent.didcomm.connections.getById(faberAliceConnection.id)
+      expect(storedAliceConnection.theirDid).toBe(storedFaberConnection.did)
+      expect(storedFaberConnection.theirDid).toBe(storedAliceConnection.did)
+      expect(isShortFormDidPeer4(storedAliceConnection.theirDid ?? '')).toBe(false)
+      expect(await faberAgent.didcomm.connections.getAll()).toHaveLength(1)
+    } finally {
+      aliceSent.restore()
+      faberSent.restore()
+    }
+  })
+
+  test('v2 connection: a peer that lost our did:peer:4 gets the long form again, and then the short form', async () => {
+    const publicDid = await createInMemoryDid(faberAgent, 'rxjs:faber', { withKeyAgreement: true })
+    const [aliceMessageReplay] = setupEventReplaySubjects(
+      [aliceAgent],
+      [DidCommBasicMessageEventTypes.DidCommBasicMessageV2StateChanged]
+    )
+    const aliceSent = captureAuthcryptMessages(aliceAgent)
+    const faberSent = captureAuthcryptMessages(faberAgent)
+    const aliceSends = async (connectionId: string, content: string) => {
+      await aliceAgent.didcomm.basicMessages.sendMessage(connectionId, content)
+      await waitForBasicMessageSubject(faberMessageReplay, { content })
+    }
+    const faberSends = async (connectionId: string, content: string) => {
+      await faberAgent.didcomm.basicMessages.sendMessage(connectionId, content)
+      await waitForBasicMessageSubject(aliceMessageReplay, { content })
+    }
+    const allLong = { from: 'long', to: 'long', skid: 'long', kid: 'long' }
+    const allShort = { from: 'short', to: 'short', skid: 'short', kid: 'short' }
+
+    try {
+      const { connectionRecord: aliceFaberConnection } = await aliceAgent.didcomm.oob.receiveImplicitInvitation({
+        did: publicDid,
+        didCommVersion: 'v2',
+        label: 'alice',
+      })
+      if (!aliceFaberConnection) throw new Error('Expected a connection')
+
+      await aliceSends(aliceFaberConnection.id, 'lost DID first')
+      const [faberAliceConnection] = await faberAgent.didcomm.connections.findAllByQuery({ invitationDid: publicDid })
+      await faberSends(faberAliceConnection.id, 'lost DID second')
+      await aliceSends(aliceFaberConnection.id, 'lost DID third')
+      await faberSends(faberAliceConnection.id, 'lost DID fourth')
+      expect(aliceSent.messages.at(-1)?.forms).toEqual(allShort)
+      expect(faberSent.messages.at(-1)?.forms).toEqual(allShort)
+
+      // The inviter goes back to a storage that has the connection, but not the DID of the invitee
+      const didRepository = faberAgent.dependencyManager.resolve(DidRepository)
+      const connectionService = faberAgent.dependencyManager.resolve(DidCommConnectionService)
+      const faberConnection = await faberAgent.didcomm.connections.getById(faberAliceConnection.id)
+      const aliceDidRecord = await didRepository.findReceivedDid(faberAgent.context, faberConnection.theirDid as string)
+      if (!aliceDidRecord) throw new Error('Expected the stored DID of the invitee')
+      await didRepository.delete(faberAgent.context, aliceDidRecord)
+      faberConnection.metadata.delete(DidCommConnectionMetadataKeys.DidPeer4ShortForm)
+      await connectionService.update(faberAgent.context, faberConnection)
+
+      // Its next message names the invitee by only the long form, so the invitee goes back to the long form
+      await faberSends(faberAliceConnection.id, 'lost DID fifth')
+      expect(faberSent.messages.at(-1)?.forms).toEqual(allLong)
+      await aliceSends(aliceFaberConnection.id, 'lost DID sixth')
+      expect(aliceSent.messages.at(-1)?.forms).toEqual({ ...allLong, to: 'long+short' })
+
+      // The inviter has stored the DID again and the invitee had acknowledged the DID of the inviter
+      await faberSends(faberAliceConnection.id, 'lost DID seventh')
+      expect(faberSent.messages.at(-1)?.forms).toEqual(allShort)
+      await aliceSends(aliceFaberConnection.id, 'lost DID eighth')
+      expect(aliceSent.messages.at(-1)?.forms).toEqual(allShort)
+    } finally {
+      aliceSent.restore()
+      faberSent.restore()
+    }
+  })
+
+  test('v2 connection: a peer that does not acknowledge our DID gets the long form in from, skid and kid', async () => {
+    const publicDid = await createInMemoryDid(faberAgent, 'rxjs:faber', { withKeyAgreement: true })
+    const [aliceMessageReplay] = setupEventReplaySubjects(
+      [aliceAgent],
+      [DidCommBasicMessageEventTypes.DidCommBasicMessageV2StateChanged]
+    )
+    // The inviter sends as an agent that does not support the short form, or has not stored our DID: it packs with no short form state
+    const faberEnvelope = faberAgent.dependencyManager
+      .resolve(DidCommEnvelopeRegistry)
+      .getEnvelopeForDidCommVersion('v2')
+    const pack = faberEnvelope.pack.bind(faberEnvelope)
+    const packSpy = vi.spyOn(faberEnvelope, 'pack').mockImplementation((agentContext, message, keys, options) => {
+      const connection = options?.connection?.clone()
+      connection?.metadata.delete(DidCommConnectionMetadataKeys.DidPeer4ShortForm)
+      return pack(agentContext, message, keys, { ...options, connection })
+    })
+    const aliceSent = captureAuthcryptMessages(aliceAgent)
+    const faberSent = captureAuthcryptMessages(faberAgent)
+
+    try {
+      const { connectionRecord: aliceFaberConnection } = await aliceAgent.didcomm.oob.receiveImplicitInvitation({
+        did: publicDid,
+        didCommVersion: 'v2',
+        label: 'alice',
+      })
+      if (!aliceFaberConnection) throw new Error('Expected a connection')
+
+      await aliceAgent.didcomm.basicMessages.sendMessage(aliceFaberConnection.id, 'to a peer without the short form')
+      await waitForBasicMessageSubject(faberMessageReplay, { content: 'to a peer without the short form' })
+      const [faberAliceConnection] = await faberAgent.didcomm.connections.findAllByQuery({ invitationDid: publicDid })
+      for (const content of ['second', 'third']) {
+        await faberAgent.didcomm.basicMessages.sendMessage(faberAliceConnection.id, `${content} from faber`)
+        await waitForBasicMessageSubject(aliceMessageReplay, { content: `${content} from faber` })
+        await aliceAgent.didcomm.basicMessages.sendMessage(aliceFaberConnection.id, `${content} from alice`)
+        await waitForBasicMessageSubject(faberMessageReplay, { content: `${content} from alice` })
+      }
+
+      const allLong = { from: 'long', to: 'long', skid: 'long', kid: 'long' }
+      expect(faberSent.messages.map(({ forms }) => forms)).toEqual([allLong, allLong])
+      // The invitee has stored the DID of the inviter, so only `to` gets the short form, as a second entry
+      expect(aliceSent.messages.at(-1)?.forms).toEqual({ ...allLong, to: 'long+short' })
+    } finally {
+      packSpy.mockRestore()
+      aliceSent.restore()
+      faberSent.restore()
+    }
   })
 
   test('v2 implicit invitation: a peer reusing its DID after hanging up gets one new connection', async () => {
@@ -1177,6 +1346,35 @@ function resolveAliasTo(aliasDid: string, didDocument: DidDocument): MockInstanc
         ? { didDocument, didDocumentMetadata: {}, didResolutionMetadata: {} }
         : resolve(agentContext, did)
     )
+}
+
+type DidForm = 'long' | 'short' | 'other'
+
+/** The form of each DID that an agent writes in its DIDComm v2 authcrypt messages, in the order of the sends */
+function captureAuthcryptMessages(agent: Agent) {
+  const didForm = (didUrl?: string): DidForm => {
+    const did = didUrl?.split('#')[0] ?? ''
+    if (isShortFormDidPeer4(did)) return 'short'
+    return getDidPeer4ShortFormForEquivalence(did) ? 'long' : 'other'
+  }
+  const messages: Array<{ forms: Record<'from' | 'skid' | 'kid', DidForm> & { to: string }; size: number }> = []
+  const envelopeService = agent.dependencyManager.resolve(DidCommV2EnvelopeService)
+  const pack = envelopeService.pack.bind(envelopeService)
+  const spy = vi.spyOn(envelopeService, 'pack').mockImplementation(async (agentContext, payload, keys) => {
+    const packed = await pack(agentContext, payload, keys)
+    const plaintext = payload as DidCommV2PlaintextMessage
+    messages.push({
+      forms: {
+        from: didForm(plaintext.from),
+        to: (plaintext.to ?? []).map(didForm).join('+'),
+        skid: didForm(keys.senderKeySkid),
+        kid: didForm(keys.recipients[0].kid),
+      },
+      size: JSON.stringify(packed).length,
+    })
+    return packed
+  })
+  return { messages, restore: () => spy.mockRestore() }
 }
 
 async function createInMemoryDid(

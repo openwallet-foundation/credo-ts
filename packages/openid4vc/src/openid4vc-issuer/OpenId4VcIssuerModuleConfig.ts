@@ -89,6 +89,15 @@ export interface InternalOpenId4VcIssuerModuleConfigOptions {
   generateRefreshTokens?: boolean
 
   /**
+   * Whether the issuer has a notification endpoint, where wallets report whether they accepted or deleted the
+   * issued credentials. Disable it if you e.g. delete issuance sessions once issuance is done, as notifications for a
+   * deleted session fail. When disabled, credential responses don't include a `notification_id`.
+   *
+   * @default true
+   */
+  enableNotificationEndpoint?: boolean
+
+  /**
    * The time after which a pushed authorization request URI will expire.
    *
    * @default 60 (1 minute)
@@ -194,6 +203,9 @@ export interface InternalOpenId4VcIssuerModuleConfigOptions {
    *
    * When multiple credentials are returned it is recommended to use different or approximate issuance and expiration
    * times to prevent correlation based on the specific time
+   *
+   * It can also run for a request that is rejected afterwards, such as one of two concurrent requests for the same
+   * credential, so its side effects can happen for a credential that isn't issued.
    */
   credentialRequestToCredentialMapper: OpenId4VciCredentialRequestToCredentialMapper
 
@@ -202,6 +214,9 @@ export interface InternalOpenId4VcIssuerModuleConfigOptions {
    *
    * When multiple credentials are returned it is recommended to use different or approximate issuance and expiration
    * times to prevent correlation based on the specific time
+   *
+   * It can also run for a request that is rejected afterwards, such as one of two concurrent requests for the same
+   * transaction, so its side effects can happen for a credential that isn't issued.
    */
   deferredCredentialRequestToCredentialMapper?: OpenId4VciDeferredCredentialRequestToCredentialMapper
 
@@ -279,6 +294,11 @@ export interface InternalOpenId4VcIssuerModuleConfigOptions {
      * @default /deferred-credential
      */
     deferredCredential?: string
+
+    /**
+     * @default /notification
+     */
+    notification?: string
 
     /**
      * @default /token
@@ -441,6 +461,17 @@ export class OpenId4VcIssuerModuleConfig {
   }
 
   /**
+   * Whether the issuer has a notification endpoint, where wallets report whether they accepted or deleted the
+   * issued credentials. Disable it if you delete issuance sessions once issuance is done, as notifications for a
+   * deleted session fail. When disabled, credential responses don't include a `notification_id`.
+   *
+   * @default true
+   */
+  public get enableNotificationEndpoint(): boolean {
+    return this.options.enableNotificationEndpoint ?? true
+  }
+
+  /**
    * The time after which a pushed authorization request URI will expire.
    *
    * @default 60 (1 minute)
@@ -598,6 +629,13 @@ export class OpenId4VcIssuerModuleConfig {
    */
   public get deferredCredentialEndpointPath(): string {
     return this.options.endpoints?.deferredCredential ?? '/deferred-credential'
+  }
+
+  /**
+   * @default /notification
+   */
+  public get notificationEndpointPath(): string {
+    return this.options.endpoints?.notification ?? '/notification'
   }
 
   /**

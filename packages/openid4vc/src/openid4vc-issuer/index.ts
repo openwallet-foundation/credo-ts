@@ -1,4 +1,5 @@
 export * from './OpenId4VcIssuanceSessionState'
+export * from './OpenId4VcIssuanceSessionStateError'
 export * from './OpenId4VcIssuerApi'
 export * from './OpenId4VcIssuerEvents'
 export * from './OpenId4VcIssuerModule'
@@ -9,6 +10,7 @@ export {
   type OpenId4VcIssuanceSessionAuthorization,
   type OpenId4VcIssuanceSessionChainedIdentity,
   type OpenId4VcIssuanceSessionDpop,
+  type OpenId4VcIssuanceSessionNotification,
   type OpenId4VcIssuanceSessionPkce,
   type OpenId4VcIssuanceSessionPresentation,
   OpenId4VcIssuanceSessionRecord,
