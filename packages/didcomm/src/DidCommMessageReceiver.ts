@@ -43,6 +43,7 @@ import {
 import { DidCommConnectionRecord, type DidCommConnectionRecordProps } from './modules/connections/repository'
 import { DidCommConnectionMetadataKeys } from './modules/connections/repository/DidCommConnectionMetadataTypes'
 import { DidCommDidRotateV2Service } from './modules/connections/services/DidCommDidRotateV2Service'
+import { updateDidPeer4ShortFormState } from './modules/connections/services/didPeer4ShortForm'
 import { DidCommOutOfBandService } from './modules/oob/DidCommOutOfBandService'
 import { DidCommOutOfBandRole, DidCommOutOfBandState } from './modules/oob/domain'
 import { DidCommRoutingService, type RemoveRoutingOptions } from './modules/routing/services/DidCommRoutingService'
@@ -59,6 +60,10 @@ const firstMessageConnectionId = (ourDid: string, theirDid: string): string =>
     [ourDid, theirDid].map((did) => getDidPeer4ShortFormForEquivalence(did) ?? did).join(' '),
     FIRST_MESSAGE_CONNECTION_ID_NAMESPACE
   )
+
+// The `to` header comes from the sender, so the entries that are not a string are dropped
+const getRecipientDids = (plaintextMessage: DidCommPlaintextMessage): string[] =>
+  Array.isArray(plaintextMessage.to) ? plaintextMessage.to.filter((did): did is string => typeof did === 'string') : []
 
 @injectable()
 export class DidCommMessageReceiver {
@@ -179,10 +184,34 @@ export class DidCommMessageReceiver {
         )
       }
     } else {
-      const to = Array.isArray(plaintextMessage.to) ? (plaintextMessage.to as string[]) : undefined
+      const to = getRecipientDids(plaintextMessage)
       const found = await this.findConnectionByDids(agentContext, signerDid, to)
+
+      // DIDComm v2.1 DID Rotation: messages sent before a rotation that arrive after it MUST be ignored
+      if (found && this.isSupersededTheirDid(found, signerDid)) {
+        this.logger.debug('Ignoring v2 signed message from a superseded peer DID', {
+          connectionId: found.id,
+          senderDid: signerDid,
+        })
+        return
+      }
+
+      // Nothing but `to` ties a signature to a recipient, so a message signed for someone else gets no connection:
+      // https://identity.foundation/didcomm-messaging/spec/v2.1/#didcomm-signed-messages
+      const isSignedForUs = [found?.did, ...(found?.previousDids ?? [])].some(
+        (ourDid) => ourDid !== undefined && to.some((did) => areEquivalentDidPeer4Forms(did, ourDid))
+      )
+      const signerIsPeer = found?.theirDid !== undefined && areEquivalentDidPeer4Forms(found.theirDid, signerDid)
       // As for encrypted messages, only a ready connection reaches the handlers
-      connection = found?.isReady ? found : undefined
+      connection = found?.isReady && signerIsPeer && isSignedForUs ? found : undefined
+      if (found && !connection) {
+        this.logger.debug('Processing v2 signed message without its connection', {
+          connectionId: found.id,
+          senderDid: signerDid,
+          signerIsPeer,
+          isSignedForUs,
+        })
+      }
     }
 
     const message = await this.transformAndValidate(agentContext, plaintextMessage, connection)
@@ -191,6 +220,7 @@ export class DidCommMessageReceiver {
       senderDid: signerDid,
       agentContext,
       receivedAt,
+      didcommVersion: 'v2',
     })
     await this.dispatcher.dispatch(messageContext)
   }
@@ -209,9 +239,9 @@ export class DidCommMessageReceiver {
     const { plaintextMessage, senderKey, recipientKey, authenticatedSenderDid, recipientDid } = decryptedMessage
 
     this.logger.info(
-      `Received message with type '${plaintextMessage['@type']}', recipient key ${recipientKey?.fingerprint} and sender key ${senderKey?.fingerprint}`,
-      plaintextMessage
+      `Received message with type '${plaintextMessage['@type']}', recipient key ${recipientKey?.fingerprint} and sender key ${senderKey?.fingerprint}`
     )
+    this.logger.debug(`Contents of received message with type '${plaintextMessage['@type']}'`, plaintextMessage)
 
     const { connection, linkedByFromPrior, linkedBySupersededKey } = await this.findConnection(
       agentContext,
@@ -219,6 +249,7 @@ export class DidCommMessageReceiver {
     )
     // The peer that ends the relationship may authenticate as the DID it ends, so it is still the peer for this message
     const theirDidBeforeFromPrior = connection?.theirDid
+    const wasReadyBeforeFromPrior = connection?.isReady
 
     if (connection) {
       // DIDComm v2.1 DID Rotation: messages sent before a rotation that arrive after it MUST be ignored
@@ -253,8 +284,8 @@ export class DidCommMessageReceiver {
         }
       }
 
-      const inboundTo = Array.isArray(plaintextMessage.to) ? (plaintextMessage.to as string[]) : undefined
-      if (inboundTo?.length) {
+      const inboundTo = getRecipientDids(plaintextMessage)
+      if (inboundTo.length) {
         await didRotateV2Service.clearPendingRotationIfAcknowledged(agentContext, connection, inboundTo)
       }
     }
@@ -276,10 +307,22 @@ export class DidCommMessageReceiver {
       })
     }
 
+    // After each side has acknowledged the did:peer:4 of the other, the messages name the DIDs by their short form
+    if (
+      authenticatedSenderDid &&
+      peerConnection?.isReady &&
+      (await updateDidPeer4ShortFormState(agentContext, peerConnection, decryptedMessage.wireTo))
+    ) {
+      await this.connectionService.update(agentContext, peerConnection)
+    }
+
     const message = await this.transformAndValidate(agentContext, plaintextMessage, peerConnection)
     if (authenticatedSenderDid && recipientDid && peerConnection?.isReady) {
       await this.outOfBandService.processHandshakeReuseV2(agentContext, peerConnection, message, recipientDid)
     }
+
+    // A termination in the from_prior abandons the connection, but the message that carries it is still handled
+    const terminatesConnection = Boolean(wasReadyBeforeFromPrior && peerConnection && !peerConnection.isReady)
 
     // A v1 envelope carries Ed25519 keys, a v2 envelope carries key agreement keys; the context names each kind
     const sender = splitEnvelopeKey(senderKey)
@@ -288,7 +331,8 @@ export class DidCommMessageReceiver {
       // Only make the connection available in message context if the connection is ready
       // To prevent unwanted usage of unready connections. Connections can still be retrieved from
       // Storage if the specific protocol allows an unready connection to be used.
-      connection: peerConnection?.isReady ? peerConnection : undefined,
+      connection: peerConnection && (peerConnection.isReady || terminatesConnection) ? peerConnection : undefined,
+      terminatesConnection,
       senderKey: sender.ed25519Key,
       recipientKey: recipient.ed25519Key,
       senderKeyAgreementKey: sender.keyAgreementKey,
@@ -298,6 +342,7 @@ export class DidCommMessageReceiver {
       agentContext,
       receivedAt,
       encryptedMessage,
+      didcommVersion: envelope.version,
     })
 
     // We want to save a session if there is a chance of returning outbound message via inbound transport.
@@ -344,11 +389,11 @@ export class DidCommMessageReceiver {
     try {
       return await envelope.unpack(agentContext, message)
     } catch (error) {
-      this.logger.error('Error while decrypting message', {
+      this.logger.warn('Error while decrypting message', {
         error,
-        encryptedMessage: message,
         errorMessage: error instanceof Error ? error.message : error,
       })
+      this.logger.debug('Contents of message that failed decrypting', { encryptedMessage: message })
       throw error
     }
   }
@@ -398,7 +443,7 @@ export class DidCommMessageReceiver {
 
     // DIDComm v2: an anoncrypt `from` is unauthenticated, so only the authcrypt sender selects a connection.
     const from = authenticatedSenderDid
-    const to = Array.isArray(plaintextMessage.to) ? plaintextMessage.to : undefined
+    const to = getRecipientDids(plaintextMessage)
     const fromPriorJws = plaintextMessage.from_prior as string | undefined
 
     if (from !== undefined) {
@@ -659,7 +704,7 @@ export class DidCommMessageReceiver {
       if (didRecord) await didRepository.delete(agentContext, didRecord)
 
       const kms = agentContext.dependencyManager.resolve(Kms.KeyManagementApi)
-      for (const key of keys) await kms.deleteKey({ keyId: key.keyId })
+      for (const key of keys) await kms.deleteKey({ keyId: key.keyId, backend: key.kmsBackend })
     } catch (error) {
       this.logger.warn('Failed to clean up the unused DID of a duplicate first message connection', {
         did,
@@ -682,10 +727,8 @@ export class DidCommMessageReceiver {
     try {
       messageTransformed = JsonTransformer.fromJSON(message, MessageClass)
     } catch (error) {
-      this.logger.error(`Error validating message ${message['@type']}`, {
-        errors: error,
-        message: JSON.stringify(message),
-      })
+      this.logger.warn(`Error validating message ${message['@type']}`, { errors: error })
+      this.logger.debug(`Contents of message ${message['@type']} that failed validating`, { message })
       throw new DidCommProblemReportError(`Error validating message ${message['@type']}`, {
         problemCode: DidCommProblemReportReason.MessageParseFailure,
       })

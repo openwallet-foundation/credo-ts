@@ -397,10 +397,12 @@ export class DidCommMessageSender {
       .findVerificationMethodsByPurpose(['authentication'])
       .map((verificationMethod) => {
         const publicJwk = getPublicJwkFromVerificationMethod(verificationMethod)
-        const kmsKeyId = keys?.find((key) => verificationMethod.id.endsWith(key.didDocumentRelativeKeyId))?.kmsKeyId
+        const key = keys?.find((key) => verificationMethod.id.endsWith(key.didDocumentRelativeKeyId))
+        const kmsKeyId = key?.kmsKeyId
 
         // Set stored key id, or fallback to legacy key id
         publicJwk.keyId = kmsKeyId ?? publicJwk.legacyKeyId
+        publicJwk.kmsBackend = key?.kmsBackend
 
         return { verificationMethod, publicJwk, kmsKeyId }
       })
@@ -722,9 +724,13 @@ export class DidCommMessageSender {
     const pending = connection.metadata.get(DidCommConnectionMetadataKeys.OutOfBandV2ParentThreadId)
     if (!pending) return false
 
+    // A message with another parent, such as a problem report, leaves the invitation id for the next message
+    const parentThreadId = message.thread?.parentThreadId
+    if (parentThreadId && parentThreadId !== pending.parentThreadId) return false
+
     if (!message.thread) {
       message.setThread({ parentThreadId: pending.parentThreadId })
-    } else if (!message.thread.parentThreadId) {
+    } else {
       message.thread.parentThreadId = pending.parentThreadId
     }
     return true

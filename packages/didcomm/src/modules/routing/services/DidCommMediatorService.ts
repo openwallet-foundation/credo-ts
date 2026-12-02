@@ -57,17 +57,10 @@ import {
   KeylistUpdateActionV2,
   KeylistUpdateResultV2,
 } from '../protocol/v2/messages'
-import { DidCommMediatorRoutingRecord } from '../repository'
+import { DidCommMediatorRoutingRecord, type DidCommMediatorRoutingRecordRoutingKey } from '../repository'
 import { DidCommMediationRecord } from '../repository/DidCommMediationRecord'
 import { DidCommMediationRepository } from '../repository/DidCommMediationRepository'
 import { DidCommMediatorRoutingRepository } from '../repository/DidCommMediatorRoutingRepository'
-
-// A CredoError, so storage services rethrow it from updateByIdWithLock without wrapping it
-class V2RoutingKeyAlreadyStoredError extends CredoError {
-  public constructor() {
-    super('Mediator routing record already has an X25519 routing key')
-  }
-}
 
 @injectable()
 export class DidCommMediatorService {
@@ -224,7 +217,7 @@ export class DidCommMediatorService {
     }
 
     if (!mediationRecord) {
-      throw new RecordNotFoundError(`MediationRecord: no record found for forward message recipient`, {
+      throw new RecordNotFoundError(`No record found for forward recipient '${recipientDid}'`, {
         recordType: DidCommMediationRecord.type,
       })
     }
@@ -509,9 +502,13 @@ export class DidCommMediatorService {
       let result = KeylistUpdateResultV2.NoChange
       const canonicalRecipientDid = getDidPeer4ShortFormForEquivalence(update.recipientDid) ?? update.recipientDid
       if (update.action === KeylistUpdateActionV2.add) {
+        // A Coordinate Mediation 1.0 mediatee registers only Ed25519 keys, so `recipientKeys` cannot hold another key type
+        const didKeyPublicJwk = isDidKey(canonicalRecipientDid)
+          ? DidKey.fromDid(canonicalRecipientDid).publicJwk
+          : undefined
         const taken = await this.isRegisteredToAnotherMediatee(messageContext.agentContext, mediationRecord, {
           did: canonicalRecipientDid,
-          key: isDidKey(canonicalRecipientDid) ? didKeyToVerkey(canonicalRecipientDid) : undefined,
+          key: didKeyPublicJwk?.is(Kms.Ed25519PublicJwk) ? didKeyToVerkey(canonicalRecipientDid) : undefined,
         })
         if (taken) {
           result = KeylistUpdateResultV2.ClientError
@@ -613,6 +610,7 @@ export class DidCommMediatorService {
         {
           routingKeyFingerprint: publicJwk.fingerprint,
           kmsKeyId: routingKey.keyId,
+          kmsBackend: routingKey.backend,
         },
         // DIDComm v2 forwards encrypt to an X25519 key, which the KMS does not derive from the Ed25519 key
         ...(didcommConfig.isSupported('v2') ? [await this.createV2RoutingKey(agentContext)] : []),
@@ -638,9 +636,9 @@ export class DidCommMediatorService {
       if (error instanceof RecordDuplicateError) {
         // the record already exists, which is our intended end state
         // we can ignore this error and fetch the existing record
-        for (const { keyId } of routingRecord.routingKeysWithKeyId) {
+        for (const { keyId, kmsBackend } of routingRecord.routingKeysWithKeyId) {
           try {
-            await kms.deleteKey({ keyId })
+            await kms.deleteKey({ keyId, backend: kmsBackend })
           } catch (error) {
             this.logger.warn(`Unable to delete unused mediator routing key '${keyId}'`, { error })
           }
@@ -674,23 +672,21 @@ export class DidCommMediatorService {
     const v2RoutingKey = await this.createV2RoutingKey(agentContext)
     try {
       await this.mediatorRoutingRepository.updateByIdWithLock(agentContext, routingRecord.id, async (record) => {
-        // Throwing skips the write, so a storage without a lock never writes an old copy of the record back
-        if (this.getV2RoutingKeys(record).length > 0) throw new V2RoutingKeyAlreadyStoredError()
+        // Skipping the write means a storage without a lock never writes an old copy of the record back
+        if (this.getV2RoutingKeys(record).length > 0) return false
         record.routingKeys = [...record.routingKeys, v2RoutingKey]
         return record
       })
     } catch (error) {
-      if (!(error instanceof V2RoutingKeyAlreadyStoredError)) {
-        await this.deleteUnusedRoutingKey(agentContext, v2RoutingKey.kmsKeyId)
-        throw error
-      }
+      await this.deleteUnusedRoutingKey(agentContext, v2RoutingKey)
+      throw error
     }
 
     // Without a lock another instance can still overwrite the record after this write
     const storedRecord = await this.mediatorRoutingRepository.getById(agentContext, routingRecord.id)
     const storedV2RoutingKeys = this.getV2RoutingKeys(storedRecord)
     if (!storedV2RoutingKeys.some((routingKey) => routingKey.keyId === v2RoutingKey.kmsKeyId)) {
-      await this.deleteUnusedRoutingKey(agentContext, v2RoutingKey.kmsKeyId)
+      await this.deleteUnusedRoutingKey(agentContext, v2RoutingKey)
     }
     if (storedV2RoutingKeys.length > 1) {
       this.logger.warn('Mediator routing record has more than one X25519 routing key, DIDComm v2 uses the first one')
@@ -703,22 +699,24 @@ export class DidCommMediatorService {
     return routingRecord.routingKeysWithKeyId.filter((routingKey) => routingKey.is(Kms.X25519PublicJwk))
   }
 
-  private async deleteUnusedRoutingKey(agentContext: AgentContext, keyId: string): Promise<void> {
+  private async deleteUnusedRoutingKey(
+    agentContext: AgentContext,
+    { kmsKeyId, kmsBackend }: DidCommMediatorRoutingRecordRoutingKey
+  ): Promise<void> {
     try {
-      await agentContext.resolve(Kms.KeyManagementApi).deleteKey({ keyId })
+      await agentContext.resolve(Kms.KeyManagementApi).deleteKey({ keyId: kmsKeyId, backend: kmsBackend })
     } catch (error) {
-      this.logger.warn(`Unable to delete unused mediator routing key '${keyId}'`, { error })
+      this.logger.warn(`Unable to delete unused mediator routing key '${kmsKeyId}'`, { error })
     }
   }
 
-  private async createV2RoutingKey(
-    agentContext: AgentContext
-  ): Promise<{ routingKeyFingerprint: string; kmsKeyId: string }> {
+  private async createV2RoutingKey(agentContext: AgentContext): Promise<DidCommMediatorRoutingRecordRoutingKey> {
     const kms = agentContext.resolve(Kms.KeyManagementApi)
     const routingKey = await kms.createKey({ type: { kty: 'OKP', crv: 'X25519' } })
     return {
       routingKeyFingerprint: Kms.PublicJwk.fromPublicJwk(routingKey.publicJwk).fingerprint,
       kmsKeyId: routingKey.keyId,
+      kmsBackend: routingKey.backend,
     }
   }
 

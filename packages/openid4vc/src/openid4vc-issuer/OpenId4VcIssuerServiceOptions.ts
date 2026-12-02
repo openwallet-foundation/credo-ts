@@ -24,6 +24,7 @@ import type {
   OpenId4VciCredentialRequestFormatSpecific,
   OpenId4VciDeferredCredentialRequest,
   OpenId4VciIssuerInfo,
+  OpenId4VciNotificationEvent,
   OpenId4VciParsedCredentialRequest,
   OpenId4VciTxCode,
   OpenId4VcJwtIssuerDid,
@@ -33,11 +34,13 @@ import type {
 import type {
   OpenId4VciAuthorizationServerConfig,
   OpenId4VciChainedAuthorizationServerConfig,
+  OpenId4VciChainedAuthorizationServerDpopPolicy,
 } from '../shared/models/OpenId4VciAuthorizationServerConfig'
 import type {
   supportedResponseEncryptionContentAlgorithms,
   supportedResponseEncryptionKeyAgreementAlgorithms,
 } from '../shared/utils'
+import type { OpenId4VcIssuanceSessionState } from './OpenId4VcIssuanceSessionState'
 import {
   OpenId4VcIssuanceSessionRecord,
   type OpenId4VcIssuanceSessionRecordTransaction,
@@ -54,6 +57,8 @@ export interface OpenId4VciCredentialRequestAuthorization {
 }
 
 export type OpenId4VciVersion = 'v1.draft11-14' | 'v1.draft15' | 'v1'
+
+export type OpenId4VcDpopRequirement = boolean | 'atTokenEndpoint'
 
 export interface OpenId4VciPreAuthorizedCodeFlowConfig {
   preAuthorizedCode?: string
@@ -170,17 +175,18 @@ export interface OpenId4VciCreateCredentialOfferOptions extends OpenId4VciCreate
     requireWalletAttestation?: boolean
 
     /**
-     * Whether DPoP is required.
+     * Controls when DPoP is required for this issuance session. If not provided, the global config value is used.
      *
-     * If not provided, the value from the global agent config will be used. If `false`, DPoP is not required
-     * for this issuance session, even if it is required in the global agent config.
+     * - `true` requires DPoP in authorization requests and at the token endpoint.
+     * - `false` does not require DPoP.
+     * - `'atTokenEndpoint'` permits authorization requests without DPoP, but requires it at the token endpoint.
      *
      * NOTE: it's up to the authorization server to enforce DPoP binding. So if an external authorization server
      * is used, and DPoP is required, you should ensure the authorization server enforces DPoP. If DPoP is required
      * but not bound to the access token created by an external authorization server, the issuance will fail when the
      * credential endpoint is called.
      */
-    requireDpop?: boolean
+    requireDpop?: OpenId4VcDpopRequirement
 
     /**
      * Whether PKCE is required for the authorization code flow. When required, authorization requests
@@ -220,6 +226,24 @@ export interface OpenId4VciCreateCredentialOfferOptions extends OpenId4VciCreate
   expirationInSeconds?: number
 }
 
+export interface OpenId4VcUpdateIssuanceSessionWithLockOptions {
+  /**
+   * The states of the stored session that allow the update.
+   */
+  allowedStates: OpenId4VcIssuanceSessionState[]
+
+  /**
+   * Applies the changes of the request to the stored session. Returns `false`, or throws, if the stored session
+   * doesn't allow the change. A thrown error is rethrown as is.
+   */
+  update: (issuanceSession: OpenId4VcIssuanceSessionRecord) => boolean
+
+  /**
+   * Thrown when the session isn't updated. Without it, `undefined` is returned.
+   */
+  error?: Error
+}
+
 export interface OpenId4VciCreateCredentialResponseOptions {
   parsedCredentialRequest: OpenId4VciParsedCredentialRequest
   authorization: OpenId4VciCredentialRequestAuthorization
@@ -248,6 +272,12 @@ export interface OpenId4VciCreateDeferredCredentialResponseOptions {
   deferredCredentialRequestToCredentialMapper?: OpenId4VciDeferredCredentialRequestToCredentialMapper
 }
 
+export interface OpenId4VciReceiveNotificationOptions {
+  notificationId: string
+  event: OpenId4VciNotificationEvent
+  eventDescription?: string
+}
+
 /**
  * @deprecated use OpenId4VciGetVerificationSession instead.
  */
@@ -259,6 +289,10 @@ export type OpenId4VciGetVerificationSessionForIssuanceSessionAuthorization = Op
  */
 export type OpenId4VciGetVerificationSession = (options: {
   agentContext: AgentContext
+
+  /**
+   * The issuance session that requires the presentation. Changes to this record are not stored.
+   */
   issuanceSession: OpenId4VcIssuanceSessionRecord
 
   /**
@@ -352,11 +386,10 @@ interface OpenId4VciDynamicIssuanceSessionOptionsBase {
  */
 interface OpenId4VciInternalDynamicIssuanceSessionOptionsBase extends OpenId4VciDynamicIssuanceSessionOptionsBase {
   /**
-   * Whether DPoP is required for this issuance session. If not provided, the global config value is used.
-   * If `false`, DPoP is not required for this issuance session, even if it is required in the global config.
+   * Controls when DPoP is required for this issuance session. If not provided, the global config value is used.
+   * Use `'atTokenEndpoint'` to permit authorization requests without DPoP while requiring it at the token endpoint.
    */
-  requireDpop?: boolean
-
+  requireDpop?: OpenId4VcDpopRequirement
   /**
    * Whether wallet attestations are required for this issuance session. If not provided, the global config
    * value is used. If `false`, wallet attestations are not required for this issuance session, even if they
@@ -561,6 +594,11 @@ export type OpenId4VciGetDynamicIssuanceSession = (
 
 export type OpenId4VciGetChainedAuthorizationRequestParameters = (options: {
   agentContext: AgentContext
+
+  /**
+   * The issuance session that is authorized through the chained authorization server. Changes to this record are not
+   * stored.
+   */
   issuanceSession: OpenId4VcIssuanceSessionRecord
 
   /**
@@ -594,6 +632,12 @@ export type OpenId4VciGetChainedAuthorizationRequestParameters = (options: {
    * with the same name in the authorization request. Please use it carefully.
    */
   additionalPayload?: Record<string, string>
+
+  /**
+   * Whether to use DPoP towards the chained authorization server for this issuance session. If not
+   * provided, `dpop.policy` from the chained authorization server config is used.
+   */
+  dpopPolicy?: OpenId4VciChainedAuthorizationServerDpopPolicy
 }>
 
 export interface OpenId4VciCredentialRequestToCredentialMapperOptions {
@@ -624,7 +668,7 @@ export interface OpenId4VciCredentialRequestToCredentialMapperOptions {
 
   /**
    * The issuance session associated with the credential request. You can extract the
-   * issuance metadata from this record if passed in the offer creation method.
+   * issuance metadata from this record if passed in the offer creation method. Changes to this record are not stored.
    */
   issuanceSession: OpenId4VcIssuanceSessionRecord
 
@@ -682,7 +726,7 @@ export interface OpenId4VciDeferredCredentialRequestToCredentialMapperOptions {
 
   /**
    * The issuance session associated with the credential request. You can extract the
-   * issuance metadata from this record if passed in the offer creation method.
+   * issuance metadata from this record if passed in the offer creation method. Changes to this record are not stored.
    */
   issuanceSession: OpenId4VcIssuanceSessionRecord
 
@@ -768,15 +812,28 @@ export interface OpenId4VciCredentialResponseEncryptionOptions {
 export interface OpenId4VciCredentialRequestEncryptionOptions {
   required?: boolean
 
-  // each `kid` must be the KMS key id, it's used to find the private key when decrypting
-  jwks: [Kms.KmsJwkPublic & { kid: string }, ...Array<Kms.KmsJwkPublic & { kid: string }>]
+  /**
+   * The keys to advertise, each from `PublicJwk.fromKmsKey`. The metadata publishes the JWK thumbprint as `kid`.
+   */
+  keys: [Kms.PublicJwk, ...Kms.PublicJwk[]]
 
   /**
    * Keys that are no longer advertised but still decrypt credential requests, so issuance sessions that
    * started before a key was rotated out can still finish.
    */
-  previousJwks?: Array<Kms.KmsJwkPublic & { kid: string }>
+  previousKeys?: Kms.PublicJwk[]
 }
+
+export type OpenId4VciAccessTokenSigner =
+  | Kms.PublicJwk
+  | Kms.KmsKeyReference
+  | {
+      createKey: Kms.WithCreateKeyBackend<
+        Kms.KmsCreateKeyOptions<
+          Kms.KmsCreateKeyTypeEc | (Kms.KmsCreateKeyTypeOkp & { crv: 'Ed25519' }) | Kms.KmsCreateKeyTypeRsa
+        >
+      >
+    }
 
 export type OpenId4VciCreateIssuerOptions = {
   /**
@@ -785,22 +842,11 @@ export type OpenId4VciCreateIssuerOptions = {
   issuerId?: string
 
   /**
-   * Key type to use for signing access tokens
+   * The key that signs access tokens: a key in the KMS, or `createKey` options to create one.
    *
-   * @default
-   * ```json
-   * {
-   *  kty: "OKP",
-   *  crv: "Ed25519"
-   * }
-   * ```
+   * @default `{ createKey: { type: { kty: 'OKP', crv: 'Ed25519' } } }`
    */
-  accessTokenSignerKeyType?: Kms.KmsCreateKeyTypeAsymmetric
-
-  /**
-   * KMS backend to use for the access token signing key. If not provided, the default KMS backend is used.
-   */
-  accessTokenSignerKmsBackend?: string
+  accessTokenSigner?: OpenId4VciAccessTokenSigner
 
   display?: OpenId4VciCredentialIssuerMetadataDisplay[]
 
@@ -868,7 +914,7 @@ export type OpenId4VcUpdateIssuerRecordOptions = Pick<
   | 'credentialConfigurationsSupported'
   | 'batchCredentialIssuance'
   | 'credentialResponseEncryption'
-  | 'credentialRequestEncryption'
   | 'authorizationServerConfigs'
 > &
+  Pick<OpenId4VciCreateIssuerOptions, 'credentialRequestEncryption'> &
   OpenId4VcUpdateIssuerOptions

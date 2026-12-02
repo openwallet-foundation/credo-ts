@@ -1,6 +1,7 @@
 import type { Kms } from '@credo-ts/core'
 import type { Express } from 'express'
 import type {
+  OpenId4VcDpopRequirement,
   OpenId4VciCredentialRequestToCredentialMapper,
   OpenId4VciDeferredCredentialRequestToCredentialMapper,
   OpenId4VciGetChainedAuthorizationRequestParameters,
@@ -88,6 +89,15 @@ export interface InternalOpenId4VcIssuerModuleConfigOptions {
   generateRefreshTokens?: boolean
 
   /**
+   * Whether the issuer has a notification endpoint, where wallets report whether they accepted or deleted the
+   * issued credentials. Disable it if you e.g. delete issuance sessions once issuance is done, as notifications for a
+   * deleted session fail. When disabled, credential responses don't include a `notification_id`.
+   *
+   * @default true
+   */
+  enableNotificationEndpoint?: boolean
+
+  /**
    * The time after which a pushed authorization request URI will expire.
    *
    * @default 60 (1 minute)
@@ -95,15 +105,18 @@ export interface InternalOpenId4VcIssuerModuleConfigOptions {
   requestUriExpiresInSeconds?: number
 
   /**
-   * Whether DPoP is required for all issuance sessions. If dpop is not required, but used by a client in the
-   * first request to credo, DPoP will be required going forward.
+   * Controls when DPoP is required for all issuance sessions.
+   *
+   * - `true` requires DPoP in authorization requests and at the token endpoint.
+   * - `false` does not require DPoP. A supplied proof is still validated and binds later requests to its key.
+   * - `'atTokenEndpoint'` permits authorization requests without DPoP, but requires it at the token endpoint.
    *
    * This value can be overridden per issuance session when creating a credential offer (`authorization.requireDpop`)
    * or in the `getDynamicIssuanceSession` callback (`requireDpop`).
    *
-   * @default true
+   * @default 'atTokenEndpoint'
    */
-  dpopRequired?: boolean
+  dpopRequired?: OpenId4VcDpopRequirement
 
   /**
    * The DPoP signing algorithms supported by all issuers. Can be overridden per issuer with
@@ -190,6 +203,9 @@ export interface InternalOpenId4VcIssuerModuleConfigOptions {
    *
    * When multiple credentials are returned it is recommended to use different or approximate issuance and expiration
    * times to prevent correlation based on the specific time
+   *
+   * It can also run for a request that is rejected afterwards, such as one of two concurrent requests for the same
+   * credential, so its side effects can happen for a credential that isn't issued.
    */
   credentialRequestToCredentialMapper: OpenId4VciCredentialRequestToCredentialMapper
 
@@ -198,6 +214,9 @@ export interface InternalOpenId4VcIssuerModuleConfigOptions {
    *
    * When multiple credentials are returned it is recommended to use different or approximate issuance and expiration
    * times to prevent correlation based on the specific time
+   *
+   * It can also run for a request that is rejected afterwards, such as one of two concurrent requests for the same
+   * transaction, so its side effects can happen for a credential that isn't issued.
    */
   deferredCredentialRequestToCredentialMapper?: OpenId4VciDeferredCredentialRequestToCredentialMapper
 
@@ -275,6 +294,11 @@ export interface InternalOpenId4VcIssuerModuleConfigOptions {
      * @default /deferred-credential
      */
     deferredCredential?: string
+
+    /**
+     * @default /notification
+     */
+    notification?: string
 
     /**
      * @default /token
@@ -437,6 +461,17 @@ export class OpenId4VcIssuerModuleConfig {
   }
 
   /**
+   * Whether the issuer has a notification endpoint, where wallets report whether they accepted or deleted the
+   * issued credentials. Disable it if you delete issuance sessions once issuance is done, as notifications for a
+   * deleted session fail. When disabled, credential responses don't include a `notification_id`.
+   *
+   * @default true
+   */
+  public get enableNotificationEndpoint(): boolean {
+    return this.options.enableNotificationEndpoint ?? true
+  }
+
+  /**
    * The time after which a pushed authorization request URI will expire.
    *
    * @default 60 (1 minute)
@@ -446,16 +481,12 @@ export class OpenId4VcIssuerModuleConfig {
   }
 
   /**
-   * Whether DPoP is required for all issuance sessions. If dpop is not required, but used by a client in the
-   * first request to credo, DPoP will be required going forward.
+   * Controls when DPoP is required for all issuance sessions.
    *
-   * This value can be overridden per issuance session when creating a credential offer (`authorization.requireDpop`)
-   * or in the `getDynamicIssuanceSession` callback (`requireDpop`).
-   *
-   * @default true
+   * @default 'atTokenEndpoint'
    */
-  public get dpopRequired(): boolean {
-    return this.options.dpopRequired ?? true
+  public get dpopRequired(): OpenId4VcDpopRequirement {
+    return this.options.dpopRequired ?? 'atTokenEndpoint'
   }
 
   /**
@@ -598,6 +629,13 @@ export class OpenId4VcIssuerModuleConfig {
    */
   public get deferredCredentialEndpointPath(): string {
     return this.options.endpoints?.deferredCredential ?? '/deferred-credential'
+  }
+
+  /**
+   * @default /notification
+   */
+  public get notificationEndpointPath(): string {
+    return this.options.endpoints?.notification ?? '/notification'
   }
 
   /**

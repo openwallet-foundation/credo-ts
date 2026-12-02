@@ -4,6 +4,7 @@ import {
   DateOnly,
   type DcqlQuery,
   type GetTrustedIssuersForVerification,
+  JsonEncoder,
   Kms,
   MdocDeviceResponse,
   MdocRecord,
@@ -28,7 +29,7 @@ import {
   X509Module,
   X509Service,
 } from '@credo-ts/core'
-import { Oauth2ErrorCodes, Oauth2ServerErrorResponseError } from '@openid4vc/oauth2'
+import { decodeJwt, Oauth2ErrorCodes, Oauth2ServerErrorResponseError } from '@openid4vc/oauth2'
 import express, { type Express } from 'express'
 import nock from 'nock'
 import { filter, firstValueFrom } from 'rxjs'
@@ -47,9 +48,11 @@ import {
   type OpenId4VcVerifierModuleConfigOptions,
   type OpenId4VpAuthorizationRequestPayload,
   type OpenId4VpVerifiedAuthorizationResponseHandler,
+  OpenId4VpVerifierService,
   Openid4vpAuthorizationRequestError,
 } from '../src'
 import { getOid4vcCallbacks } from '../src/shared/callbacks'
+import { getThumbprintKid } from '../src/shared/utils'
 import type { AgentType, TenantType } from './utils'
 import { createAgentFromModules, createTenantForAgent, waitForVerificationSessionRecordSubject } from './utils'
 import { openBadgeDcqlQuery, universityDegreeDcqlQuery } from './utilsVp'
@@ -76,6 +79,13 @@ const getLastMonth = () => {
   }
   return lastMonth
 }
+
+/** A `kms.decrypt` call with the key agreement key `keyId` in `backend`. */
+const decryptedWith = (keyId: string | undefined, backend: string | undefined) =>
+  expect.objectContaining({
+    backend,
+    key: expect.objectContaining({ keyAgreement: expect.objectContaining({ keyId }) }),
+  })
 
 describe('OpenID4VP 1.0', () => {
   let expressApp: Express
@@ -807,7 +817,7 @@ pUGCFdfNLQIgHGSa5u5ZqUtCrnMiaEageO71rjzBlov0YUH4+6ELioY=
         transactionData: [
           {
             type: 'OpenBadgeTx',
-            credential_ids: ['OpenBadgeCredentialDescriptor'],
+            credential_ids: ['SomeDifferentId'],
             transaction_data_hasheks_alg: ['sha-256'],
             some_extra_prop: 'is_allowed',
           },
@@ -851,17 +861,7 @@ pUGCFdfNLQIgHGSa5u5ZqUtCrnMiaEageO71rjzBlov0YUH4+6ELioY=
         transactionData: [
           {
             type: 'OpenBadgeTx',
-            credential_ids: ['UnknownCredentialId', 'OpenBadgeCredentialDescriptor', 'OtherUnknownCredentialId'],
-            transaction_data_hashes_alg: ['sha-256'],
-          },
-          {
-            type: 'OpenBadgeTx',
             credential_ids: ['OpenBadgeCredentialDescriptor'],
-            transaction_data_hashes_alg: ['sha-256'],
-          },
-          {
-            type: 'OpenBadgeTx',
-            credential_ids: ['ThirdUnknownCredentialId'],
             transaction_data_hashes_alg: ['sha-256'],
           },
         ],
@@ -878,6 +878,37 @@ pUGCFdfNLQIgHGSa5u5ZqUtCrnMiaEageO71rjzBlov0YUH4+6ELioY=
         },
         version: 'v1',
       })
+
+    // The verifier refuses to create a request with unknown credential ids, so we re-sign it with them
+    const { header, payload } = decodeJwt({ jwt: verificationSession.authorizationRequestJwt as string })
+    const transactionData = [
+      {
+        type: 'OpenBadgeTx',
+        credential_ids: ['UnknownCredentialId', 'OpenBadgeCredentialDescriptor', 'OtherUnknownCredentialId'],
+        transaction_data_hashes_alg: ['sha-256'],
+      },
+      {
+        type: 'OpenBadgeTx',
+        credential_ids: ['OpenBadgeCredentialDescriptor'],
+        transaction_data_hashes_alg: ['sha-256'],
+      },
+      {
+        type: 'OpenBadgeTx',
+        credential_ids: ['ThirdUnknownCredentialId'],
+        transaction_data_hashes_alg: ['sha-256'],
+      },
+    ]
+    const { jwt } = await getOid4vcCallbacks(verifier.agent.context).signJwt(
+      { method: 'x5c', alg: 'EdDSA', x5c: [rawCertificate], kid: certificate.publicJwk.keyId },
+      {
+        header,
+        payload: { ...payload, transaction_data: transactionData.map((entry) => JsonEncoder.toBase64Url(entry)) },
+      }
+    )
+    verificationSession.authorizationRequestJwt = jwt
+    await verifier.agent.dependencyManager
+      .resolve(OpenId4VcVerificationSessionRepository)
+      .update(verifier.agent.context, verificationSession)
 
     const error = await holder.agent.openid4vc.holder
       .resolveOpenId4VpAuthorizationRequest(authorizationRequest)
@@ -4015,6 +4046,68 @@ pUGCFdfNLQIgHGSa5u5ZqUtCrnMiaEageO71rjzBlov0YUH4+6ELioY=
     })
   })
 
+  it('returns redirect_uri to only one of two concurrent responses for a session', async () => {
+    const openIdVerifier = await verifier.agent.openid4vc.verifier.createVerifier()
+
+    const signedSdJwtVc = await verifier.agent.sdJwtVc.sign({
+      holder: { method: 'did', didUrl: holder.kid },
+      issuer: { method: 'did', didUrl: verifier.kid },
+      payload: { vct: 'OpenBadgeCredential', university: 'innsbruck' },
+    })
+    const credentialRecord = await holder.agent.sdJwtVc.store({ record: SdJwtVcRecord.fromSdJwtVc(signedSdJwtVc) })
+
+    const { authorizationRequest } = await verifier.agent.openid4vc.verifier.createAuthorizationRequest({
+      verifierId: openIdVerifier.verifierId,
+      requestSigner: { method: 'none' },
+      responseMode: 'direct_post',
+      dcql: {
+        query: {
+          credentials: [{ id: 'badge', format: 'dc+sd-jwt', meta: { vct_values: ['OpenBadgeCredential'] } }],
+        },
+      },
+      authorizationResponseRedirectUri: 'https://example.com/redirect',
+      version: 'v1',
+    })
+    const resolvedAuthorizationRequest =
+      await holder.agent.openid4vc.holder.resolveOpenId4VpAuthorizationRequest(authorizationRequest)
+
+    // Hold both responses before they complete the session, so both pass the state check before either completes it
+    const verifierService = verifier.agent.dependencyManager.resolve(OpenId4VpVerifierService)
+    const updatePendingState = verifierService.updatePendingState.bind(verifierService)
+    let calls = 0
+    let releaseCalls = () => {}
+    const bothCalled = new Promise<void>((resolve) => {
+      releaseCalls = resolve
+    })
+    const updateSpy = vi.spyOn(verifierService, 'updatePendingState').mockImplementation(async (...args) => {
+      calls++
+      if (calls === 2) releaseCalls()
+      await bothCalled
+      return updatePendingState(...args)
+    })
+
+    const acceptAuthorizationRequest = () =>
+      holder.agent.openid4vc.holder.acceptOpenId4VpAuthorizationRequest({
+        authorizationRequestPayload: resolvedAuthorizationRequest.authorizationRequestPayload,
+        dcql: {
+          credentials: {
+            badge: [
+              { claimFormat: ClaimFormat.SdJwtDc, credentialRecord, disclosedPayload: { university: 'innsbruck' } },
+            ],
+          },
+        },
+      })
+    const responses = await Promise.all([acceptAuthorizationRequest(), acceptAuthorizationRequest()])
+    updateSpy.mockRestore()
+
+    expect(responses.map(({ serverResponse }) => serverResponse?.body)).toEqual(
+      expect.arrayContaining([
+        { redirect_uri: 'https://example.com/redirect' },
+        { error: 'invalid_request', error_description: 'Invalid session' },
+      ])
+    )
+  })
+
   it('returns redirect_uri for a response to an expired session, but not when the response is replayed', async () => {
     const openIdVerifier = await verifier.agent.openid4vc.verifier.createVerifier()
 
@@ -4076,6 +4169,15 @@ pUGCFdfNLQIgHGSa5u5ZqUtCrnMiaEageO71rjzBlov0YUH4+6ELioY=
     if (!encryptionJwk) {
       throw new Error('Expected an encryption jwk in the client metadata')
     }
+    // The client metadata publishes the jwk thumbprint as kid, only the session has the KMS key id
+    expect(encryptionJwk.kid).toEqual(getThumbprintKid(encryptionJwk as Kms.KmsJwkPublic))
+    expect(verificationSession.responseEncryptionKey).toEqual({
+      keyId: expect.any(String),
+      kmsBackend: expect.any(String),
+    })
+    expect(JSON.stringify(verificationSession.requestPayload)).not.toContain(
+      verificationSession.responseEncryptionKey?.keyId
+    )
 
     const errorResponse = {
       error: 'access_denied',
@@ -4088,6 +4190,7 @@ pUGCFdfNLQIgHGSa5u5ZqUtCrnMiaEageO71rjzBlov0YUH4+6ELioY=
       JSON.stringify(errorResponse)
     )
 
+    const decrypt = vi.spyOn(verifier.agent.kms, 'decrypt')
     const response = await fetch(authorizationRequestObject.response_uri as string, {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -4096,6 +4199,8 @@ pUGCFdfNLQIgHGSa5u5ZqUtCrnMiaEageO71rjzBlov0YUH4+6ELioY=
 
     expect(response.status).toEqual(200)
     expect(await response.json()).toEqual({})
+    const { responseEncryptionKey } = verificationSession
+    expect(decrypt).toHaveBeenCalledWith(decryptedWith(responseEncryptionKey?.keyId, responseEncryptionKey?.kmsBackend))
 
     const updatedVerificationSession = await waitForVerificationSessionRecordSubject(verifier.replaySubject, {
       contextCorrelationId: verifier.agent.context.contextCorrelationId,
@@ -4106,6 +4211,82 @@ pUGCFdfNLQIgHGSa5u5ZqUtCrnMiaEageO71rjzBlov0YUH4+6ELioY=
     expect(updatedVerificationSession.errorMessage).toEqual(
       `The wallet returned an openid4vp authorization error response.\n${JSON.stringify(errorResponse, null, 2)}`
     )
+  })
+
+  it('decrypts a response to a session without a response encryption key, that published the KMS key id as kid', async () => {
+    const openIdVerifier = await verifier.agent.openid4vc.verifier.createVerifier()
+    const { authorizationRequestObject, verificationSession } =
+      await verifier.agent.openid4vc.verifier.createAuthorizationRequest({
+        verifierId: openIdVerifier.verifierId,
+        requestSigner: { method: 'none' },
+        responseMode: 'direct_post.jwt',
+        dcql: { query: openBadgeDcqlQuery },
+        version: 'v1',
+      })
+    const responseEncryptionKey = verificationSession.responseEncryptionKey
+    const requestPayload = verificationSession.authorizationRequestPayload
+    const encryptionJwk = requestPayload?.client_metadata?.jwks?.keys[0]
+    if (!responseEncryptionKey || !requestPayload || !encryptionJwk) throw new Error('Expected an encryption key')
+
+    // A session created before the thumbprint was used published the KMS key id as kid, and stored no key
+    const legacyEncryptionJwk = { ...encryptionJwk, kid: responseEncryptionKey.keyId }
+    verificationSession.responseEncryptionKey = undefined
+    verificationSession.authorizationRequestPayload = {
+      ...requestPayload,
+      client_metadata: { ...requestPayload.client_metadata, jwks: { keys: [legacyEncryptionJwk] } },
+    }
+    await verifier.agent.dependencyManager
+      .resolve(OpenId4VcVerificationSessionRepository)
+      .update(verifier.agent.context, verificationSession)
+
+    const decrypt = vi.spyOn(verifier.agent.kms, 'decrypt')
+    const { jwe } = await getOid4vcCallbacks(holder.agent.context).encryptJwe(
+      { method: 'jwk', publicJwk: legacyEncryptionJwk, alg: 'ECDH-ES', enc: 'A128GCM' },
+      JSON.stringify({ error: 'access_denied', state: authorizationRequestObject.state as string })
+    )
+    const response = await fetch(authorizationRequestObject.response_uri as string, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ response: jwe }).toString(),
+    })
+
+    expect(response.status).toEqual(200)
+    expect(decrypt).toHaveBeenCalledWith(decryptedWith(responseEncryptionKey.keyId, undefined))
+  })
+
+  // @openid4vc/openid4vp only decrypts with the request's own key (the jwk in its client metadata with the JWE `kid`).
+  // This fails if that changes, as then any key the verifier holds could decrypt a response to this session.
+  it('rejects an encrypted authorization response encrypted to another key the verifier holds', async () => {
+    const openIdVerifier = await verifier.agent.openid4vc.verifier.createVerifier()
+    const createAuthorizationRequest = () =>
+      verifier.agent.openid4vc.verifier.createAuthorizationRequest({
+        verifierId: openIdVerifier.verifierId,
+        requestSigner: { method: 'none' },
+        responseMode: 'direct_post.jwt',
+        dcql: { query: openBadgeDcqlQuery },
+        version: 'v1',
+      })
+    const { authorizationRequestObject } = await createAuthorizationRequest()
+    const { verificationSession: otherVerificationSession } = await createAuthorizationRequest()
+
+    const otherEncryptionJwk = otherVerificationSession.requestPayload.client_metadata?.jwks?.keys[0]
+    if (!otherEncryptionJwk) {
+      throw new Error('Expected an encryption jwk in the client metadata')
+    }
+
+    const { jwe } = await getOid4vcCallbacks(holder.agent.context).encryptJwe(
+      { method: 'jwk', publicJwk: otherEncryptionJwk, alg: 'ECDH-ES', enc: 'A128GCM' },
+      JSON.stringify({ error: 'access_denied', state: authorizationRequestObject.state })
+    )
+
+    const response = await fetch(authorizationRequestObject.response_uri as string, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ response: jwe }).toString(),
+    })
+
+    expect(response.status).toEqual(400)
+    expect(await response.json()).toMatchObject({ error: 'invalid_request' })
   })
 
   it('holder declines an authorization request (direct_post)', async () => {

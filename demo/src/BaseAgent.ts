@@ -1,33 +1,24 @@
-import { AnonCredsModule } from '@credo-ts/anoncreds'
-import {
-  AnonCredsDidCommCredentialFormatService,
-  AnonCredsDidCommProofFormatService,
-} from '@credo-ts/anoncreds/didcomm'
 import type { AskarModuleConfigStoreOptions } from '@credo-ts/askar'
 import { AskarModule } from '@credo-ts/askar'
-import { CheqdDidRegistrar, CheqdDidResolver, CheqdModule, CheqdModuleConfig } from '@credo-ts/cheqd'
-import { CheqdAnonCredsRegistry } from '@credo-ts/cheqd/anoncreds'
-import { Agent, DidsModule } from '@credo-ts/core'
+import { Agent } from '@credo-ts/core'
 import type { DidCommModuleConfigOptions, DidCommVersion } from '@credo-ts/didcomm'
 import {
   DidCommAutoAcceptCredential,
   DidCommAutoAcceptProof,
   DidCommCredentialV2Protocol,
+  DidCommDifPresentationExchangeProofFormatService,
   DidCommHttpOutboundTransport,
+  DidCommJsonLdCredentialFormatService,
   DidCommModule,
   DidCommProofV2Protocol,
 } from '@credo-ts/didcomm'
-import { HederaDidRegistrar, HederaDidResolver, HederaModule } from '@credo-ts/hedera'
-import { HederaAnonCredsRegistry } from '@credo-ts/hedera/anoncreds'
 import { agentDependencies, DidCommHttpInboundTransport } from '@credo-ts/node'
-import type { HederaNetwork } from '@hiero-did-sdk/client'
-import { NativeAnoncreds } from '@hyperledger/anoncreds-nodejs'
 import { NativeAskar } from '@openwallet-foundation/askar-nodejs'
 import { greenText } from './OutputClass'
 
 const didcommVersion: DidCommVersion = process.env.DIDCOMM_VERSION === 'v2' ? 'v2' : 'v1'
 
-type DemoAgent = Agent<ReturnType<typeof getAskarAnonCredsModules>>
+type DemoAgent = Agent<ReturnType<typeof getDemoModules>>
 
 export class BaseAgent {
   public port: number
@@ -43,7 +34,7 @@ export class BaseAgent {
     this.agent = new Agent({
       config: {},
       dependencies: agentDependencies,
-      modules: getAskarAnonCredsModules(
+      modules: getDemoModules(
         {
           endpoints: [`http://localhost:${this.port}`],
           transports: {
@@ -64,7 +55,7 @@ export class BaseAgent {
   }
 }
 
-function getAskarAnonCredsModules(
+function getDemoModules(
   didcommConfig: Omit<DidCommModuleConfigOptions, 'credentials' | 'proofs' | 'connections'>,
   askarStoreConfig: AskarModuleConfigStoreOptions,
   options?: { didcommVersion?: DidCommVersion }
@@ -81,7 +72,7 @@ function getAskarAnonCredsModules(
         autoAcceptCredentials: DidCommAutoAcceptCredential.ContentApproved,
         credentialProtocols: [
           new DidCommCredentialV2Protocol({
-            credentialFormats: [new AnonCredsDidCommCredentialFormatService()],
+            credentialFormats: [new DidCommJsonLdCredentialFormatService()],
           }),
         ],
       },
@@ -89,44 +80,14 @@ function getAskarAnonCredsModules(
         autoAcceptProofs: DidCommAutoAcceptProof.ContentApproved,
         proofProtocols: [
           new DidCommProofV2Protocol({
-            proofFormats: [new AnonCredsDidCommProofFormatService()],
+            proofFormats: [new DidCommDifPresentationExchangeProofFormatService()],
           }),
         ],
       },
     }),
-    anoncreds: new AnonCredsModule({
-      registries: [new CheqdAnonCredsRegistry(), new HederaAnonCredsRegistry()],
-      anoncreds: NativeAnoncreds,
-    }),
-    cheqd: new CheqdModule(
-      new CheqdModuleConfig({
-        networks: [
-          {
-            network: 'testnet',
-            cosmosPayerSeed:
-              'robust across amount corn curve panther opera wish toe ring bleak empower wreck party abstract glad average muffin picnic jar squeeze annual long aunt',
-          },
-        ],
-      })
-    ),
-    dids: new DidsModule({
-      resolvers: [new CheqdDidResolver(), new HederaDidResolver()],
-      registrars: [new CheqdDidRegistrar(), new HederaDidRegistrar()],
-    }),
     askar: new AskarModule({
       askar: NativeAskar,
       store: askarStoreConfig,
-    }),
-    hedera: new HederaModule({
-      networks: [
-        {
-          network: (process.env.HEDERA_NETWORK as HederaNetwork) ?? 'testnet',
-          operatorId: process.env.HEDERA_OPERATOR_ID ?? '0.0.5489553',
-          operatorKey:
-            process.env.HEDERA_OPERATOR_KEY ??
-            '302e020100300506032b6570042204209f54b75b6238ced43e41b1463999cb40bf2f7dd2c9fd4fd3ef780027c016a138',
-        },
-      ],
     }),
   } as const
 }

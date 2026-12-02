@@ -70,7 +70,12 @@ import type {
 } from '../shared/index'
 import { storeActorIdForContextCorrelationId } from '../shared/router'
 import { getSdJwtVcTransactionDataHashes } from '../shared/transactionData'
-import { credoJwtIssuerToOpenId4VcJwtIssuer, dcqlCredentialQueryToPresentationFormat } from '../shared/utils'
+import {
+  credoJwtIssuerToOpenId4VcJwtIssuer,
+  dcqlCredentialQueryToPresentationFormat,
+  getPublishedJwk,
+} from '../shared/utils'
+import { OpenId4VcVerificationSessionFinishedError } from './OpenId4VcVerificationSessionFinishedError'
 import { OpenId4VcVerificationSessionState } from './OpenId4VcVerificationSessionState'
 import {
   type OpenId4VcVerificationSessionStateChangedEvent,
@@ -201,12 +206,12 @@ export class OpenId4VpVerifierService {
       )
     }
 
-    if (options.verifierInfo) {
-      const queryIds =
-        options?.dcql?.query.credentials.map(({ id }) => id) ??
-        options?.presentationExchange?.definition.input_descriptors.map(({ id }) => id) ??
-        []
+    const queryIds =
+      options.dcql?.query.credentials.map(({ id }) => id) ??
+      options.presentationExchange?.definition.input_descriptors.map(({ id }) => id) ??
+      []
 
+    if (options.verifierInfo) {
       const hasValidCredentialIds = options.verifierInfo.every(
         (vi) => !vi.credential_ids || vi.credential_ids.every((credentialId) => queryIds.includes(credentialId))
       )
@@ -216,6 +221,18 @@ export class OpenId4VpVerifierService {
           'Verifier info (attestations) were provided, but the verifier info used credential ids that are not present in the query'
         )
       }
+    }
+
+    const unknownCredentialIdErrors = (options.transactionData ?? []).flatMap((entry, index) => {
+      const unknownCredentialIds = entry.credential_ids.filter((credentialId) => !queryIds.includes(credentialId))
+      return unknownCredentialIds.length > 0
+        ? [`entry with index ${index} references ${unknownCredentialIds.map((id) => `'${id}'`).join(', ')}`]
+        : []
+    })
+    if (unknownCredentialIdErrors.length > 0) {
+      throw new CredoError(
+        `Transaction data references credential ids that are not present in the query: ${unknownCredentialIdErrors.join('; ')}.`
+      )
     }
 
     const authorizationRequestId = utils.uuid()
@@ -302,7 +319,7 @@ export class OpenId4VpVerifierService {
         ? clientIdPrefix
         : undefined
 
-    const client_metadata = await this.getClientMetadata(agentContext, {
+    const { clientMetadata: client_metadata, responseEncryptionKey } = await this.getClientMetadata(agentContext, {
       responseMode,
       verifier: options.verifier,
       authorizationResponseUrl,
@@ -370,6 +387,7 @@ export class OpenId4VpVerifierService {
       createdAt,
       expiresAt,
       openId4VpVersion: version,
+      responseEncryptionKey,
     })
     for (const [key, value] of Object.entries(options.recordMetadata ?? {})) {
       verificationSession.metadata.set(key, value)
@@ -439,13 +457,24 @@ export class OpenId4VpVerifierService {
 
     const { authorizationResponse, verificationSession, origin } = options
     let parsedAuthorizationResponse: ParsedOpenid4vpAuthorizationResponse | undefined
+    const { responseEncryptionKey } = verificationSession
+    const authorizationRequestPayload = verificationSession.requestPayload
+    // The thumbprint `kid` the request published for `responseEncryptionKey`
+    const responseEncryptionKid = authorizationRequestPayload.client_metadata?.jwks?.keys.find(
+      (key) => key.use === 'enc'
+    )?.kid
 
     try {
       parsedAuthorizationResponse = await openid4vpVerifier.parseOpenid4vpAuthorizationResponse({
         authorizationResponse,
         origin,
-        authorizationRequestPayload: verificationSession.requestPayload,
-        callbacks: getOid4vcCallbacks(agentContext),
+        authorizationRequestPayload,
+        callbacks: getOid4vcCallbacks(agentContext, {
+          decryptionKeys:
+            responseEncryptionKey && responseEncryptionKid
+              ? { [responseEncryptionKid]: responseEncryptionKey }
+              : undefined,
+        }),
       })
 
       if (parsedAuthorizationResponse.jarm && parsedAuthorizationResponse.jarm.type !== JarmMode.Encrypted) {
@@ -460,18 +489,13 @@ export class OpenId4VpVerifierService {
         verificationSession,
       }
     } catch (error) {
-      if (
-        verificationSession?.state === OpenId4VcVerificationSessionState.RequestUriRetrieved ||
-        verificationSession?.state === OpenId4VcVerificationSessionState.RequestCreated
-      ) {
-        const parsed = zOpenid4vpAuthorizationResponse.safeParse(
-          parsedAuthorizationResponse?.authorizationResponsePayload
-        )
+      const parsed = zOpenid4vpAuthorizationResponse.safeParse(
+        parsedAuthorizationResponse?.authorizationResponsePayload
+      )
 
-        verificationSession.authorizationResponsePayload = parsed.success ? parsed.data : undefined
-        verificationSession.errorMessage = error.message
-        await this.updateState(agentContext, verificationSession, OpenId4VcVerificationSessionState.Error)
-      }
+      verificationSession.authorizationResponsePayload = parsed.success ? parsed.data : undefined
+      verificationSession.errorMessage = error.message
+      await this.updatePendingState(agentContext, verificationSession, OpenId4VcVerificationSessionState.Error)
 
       throw error
     }
@@ -496,15 +520,12 @@ export class OpenId4VpVerifierService {
       verificationSession.state !== OpenId4VcVerificationSessionState.RequestUriRetrieved &&
       verificationSession.state !== OpenId4VcVerificationSessionState.RequestCreated
     ) {
-      throw new Oauth2ServerErrorResponseError({
-        error: Oauth2ErrorCodes.InvalidRequest,
-        error_description: 'Invalid session',
-      })
+      throw new OpenId4VcVerificationSessionFinishedError()
     }
 
     if (verificationSession.expiresAt && Date.now() > verificationSession.expiresAt.getTime()) {
       verificationSession.errorMessage = 'session expired'
-      await this.updateState(agentContext, verificationSession, OpenId4VcVerificationSessionState.Error)
+      await this.updatePendingState(agentContext, verificationSession, OpenId4VcVerificationSessionState.Error)
       throw new Oauth2ServerErrorResponseError({
         error: Oauth2ErrorCodes.InvalidRequest,
         error_description: 'session expired',
@@ -747,7 +768,7 @@ export class OpenId4VpVerifierService {
       })
     } catch (error) {
       result.verificationSession.errorMessage = error.message
-      await this.updateState(agentContext, result.verificationSession, OpenId4VcVerificationSessionState.Error)
+      await this.updatePendingState(agentContext, result.verificationSession, OpenId4VcVerificationSessionState.Error)
       throw error
     }
 
@@ -765,18 +786,16 @@ export class OpenId4VpVerifierService {
       })
     } catch (error) {
       result.verificationSession.errorMessage = error.message
-      await this.updateState(agentContext, result.verificationSession, OpenId4VcVerificationSessionState.Error)
+      await this.updatePendingState(agentContext, result.verificationSession, OpenId4VcVerificationSessionState.Error)
       throw error
     }
 
     result.verificationSession.authorizationResponsePayload = result.authorizationResponsePayload
-    await this.updateState(
+    await this.updatePendingState(
       agentContext,
       result.verificationSession,
       OpenId4VcVerificationSessionState.ResponseVerified,
-      {
-        verifiedAuthorizationResponse,
-      }
+      { verifiedAuthorizationResponse }
     )
 
     return {
@@ -991,12 +1010,12 @@ export class OpenId4VpVerifierService {
       dcqlQuery?: DcqlQuery
       version: NonNullable<OpenId4VpCreateAuthorizationRequestOptions['version']>
     }
-  ): Promise<ClientMetadata> {
+  ): Promise<{ clientMetadata: ClientMetadata; responseEncryptionKey?: Kms.KmsKeyReference }> {
     const { responseMode, verifier } = options
 
     const signatureSuiteRegistry = agentContext.resolve(SignatureSuiteRegistry)
     const kms = agentContext.resolve(Kms.KeyManagementApi)
-    const supportedAlgs = kms.supportedJwaSignatureAlgorithms() as [
+    const supportedAlgs = kms.supportedJwaSignatureAlgorithms({ operation: 'verify' }) as [
       Kms.KnownJwaSignatureAlgorithm,
       ...Kms.KnownJwaSignatureAlgorithm[],
     ]
@@ -1008,10 +1027,12 @@ export class OpenId4VpVerifierService {
 
     type JarmEncryptionJwk = Kms.Jwk & { kid: string; use: 'enc'; alg: 'ECDH-ES' }
     let jarmEncryptionJwk: JarmEncryptionJwk | undefined
+    let responseEncryptionKey: Kms.KmsKeyReference | undefined
 
     if (isJarmResponseMode(responseMode)) {
       const key = await kms.createKey({ type: { crv: 'P-256', kty: 'EC' } })
-      jarmEncryptionJwk = { ...key.publicJwk, use: 'enc', alg: 'ECDH-ES' }
+      jarmEncryptionJwk = { ...getPublishedJwk(key.publicJwk), use: 'enc', alg: 'ECDH-ES' }
+      responseEncryptionKey = { keyId: key.keyId, kmsBackend: key.backend }
     }
 
     const jarmClientMetadata:
@@ -1043,7 +1064,7 @@ export class OpenId4VpVerifierService {
 
     const dcqlQueryFormats = new Set(options.dcqlQuery?.credentials.map((c) => c.format))
 
-    return {
+    const clientMetadata: ClientMetadata = {
       ...jarmClientMetadata,
       ...verifier.clientMetadata,
 
@@ -1129,6 +1150,8 @@ export class OpenId4VpVerifierService {
             },
           }),
     }
+
+    return { clientMetadata, responseEncryptionKey }
   }
 
   private decodePresentation(
@@ -1411,7 +1434,7 @@ export class OpenId4VpVerifierService {
         presentation: verifiablePresentation,
       }
     } catch (error) {
-      agentContext.config.logger.warn('Error occurred during verification of presentation', {
+      agentContext.config.logger.debug('Error occurred during verification of presentation', {
         error,
       })
       return {
@@ -1475,6 +1498,56 @@ export class OpenId4VpVerifierService {
     const previousState = verificationSession.state
     verificationSession.state = newState
     await this.openId4VcVerificationSessionRepository.update(agentContext, verificationSession)
+
+    this.emitStateChangedEvent(agentContext, verificationSession, previousState, options)
+  }
+
+  /**
+   * Like `updateState`, but only if the stored session is still waiting for a response, checked under a
+   * record lock so concurrent responses can't both complete it. Throws an `OpenId4VcVerificationSessionFinishedError`,
+   * without writing the record, if it no longer is.
+   */
+  public async updatePendingState(
+    agentContext: AgentContext,
+    verificationSession: OpenId4VcVerificationSessionRecord,
+    newState: OpenId4VcVerificationSessionState.ResponseVerified,
+    options: Pick<
+      Extract<
+        OpenId4VcVerificationSessionStateChangedEventPayload,
+        { state: OpenId4VcVerificationSessionState.ResponseVerified }
+      >,
+      'verifiedAuthorizationResponse'
+    >
+  ): Promise<void>
+  public async updatePendingState(
+    agentContext: AgentContext,
+    verificationSession: OpenId4VcVerificationSessionRecord,
+    newState: Exclude<OpenId4VcVerificationSessionState, OpenId4VcVerificationSessionState.ResponseVerified>
+  ): Promise<void>
+  public async updatePendingState(
+    agentContext: AgentContext,
+    verificationSession: OpenId4VcVerificationSessionRecord,
+    newState: OpenId4VcVerificationSessionState,
+    options: Pick<OpenId4VcVerificationSessionStateChangedEventPayload, 'verifiedAuthorizationResponse'> = {}
+  ) {
+    const pendingStates = [
+      OpenId4VcVerificationSessionState.RequestCreated,
+      OpenId4VcVerificationSessionState.RequestUriRetrieved,
+    ]
+
+    let previousState = verificationSession.state
+    const updatedVerificationSession = await this.openId4VcVerificationSessionRepository.updateByIdWithLock(
+      agentContext,
+      verificationSession.id,
+      async (record) => {
+        previousState = record.state
+        if (!pendingStates.includes(record.state)) return false
+
+        verificationSession.state = newState
+        return verificationSession
+      }
+    )
+    if (!updatedVerificationSession) throw new OpenId4VcVerificationSessionFinishedError()
 
     this.emitStateChangedEvent(agentContext, verificationSession, previousState, options)
   }

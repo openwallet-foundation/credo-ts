@@ -3,10 +3,12 @@ import {
   ClaimFormat,
   CredoError,
   DidsApi,
+  JweService,
   JwsService,
   Jwt,
   JwtPayload,
   Kms,
+  TypedArrayEncoder,
   X509Certificate,
   X509Module,
 } from '@credo-ts/core'
@@ -29,10 +31,13 @@ import { TenantsModule } from '../../tenants/src'
 import { TenantSessionCoordinator } from '../../tenants/src/context/TenantSessionCoordinator'
 import type { OpenId4VcIssuerModuleConfigOptions, OpenId4VciIssuerInfo, OpenId4VciSignMdocCredentials } from '../src'
 import {
+  OpenId4VcIssuanceSessionRepository,
   OpenId4VcIssuanceSessionState,
+  OpenId4VcIssuerEvents,
   OpenId4VcIssuerModuleConfig,
   OpenId4VciCredentialFormatProfile,
   OpenId4VcModule,
+  Openid4vciSendNotificationError,
 } from '../src'
 import type { OpenId4VciCredentialBindingResolver, OpenId4VciDpopRequestOptions } from '../src/openid4vc-holder'
 import { getOid4vcCallbacks } from '../src/shared/callbacks'
@@ -357,7 +362,7 @@ pUGCFdfNLQIgHGSa5u5ZqUtCrnMiaEageO71rjzBlov0YUH4+6ELioY=
         signJwt: async (_signer, { header, payload }) => {
           const jwsService = issuer.agent.dependencyManager.resolve(JwsService)
           const compact = await jwsService.createJwsCompact(issuer.agent.context, {
-            keyId: authorizationServerKey.keyId,
+            key: { keyId: authorizationServerKey.keyId },
             payload: JwtPayload.fromJson(payload),
             protectedHeaderOptions: {
               ...header,
@@ -509,11 +514,19 @@ pUGCFdfNLQIgHGSa5u5ZqUtCrnMiaEageO71rjzBlov0YUH4+6ELioY=
     const tokenResponseTenant = await holderTenant.modules.openid4vc.holder.requestToken({
       resolvedCredentialOffer,
     })
+    const bindingKey = Kms.PublicJwk.fromPublicJwk(holder1.publicJwk.toJson())
+    bindingKey.kmsBackend = (await holderTenant.kms.getPublicKey({ keyId: bindingKey.keyId })).backend
+    const sign = vi.spyOn(holderTenant.context.resolve(Kms.KeyManagementApi), 'sign')
     const credentialResponse = await holderTenant.modules.openid4vc.holder.requestCredentials({
       resolvedCredentialOffer,
       ...tokenResponseTenant,
-      credentialBindingResolver,
+      credentialBindingResolver: () => ({ method: 'jwk', keys: [bindingKey] }),
     })
+    // The proof of possession is signed on the backend of the binding key, without looking the key up
+    expect(sign).toHaveBeenCalledWith(
+      expect.objectContaining({ keyId: bindingKey.keyId, backend: bindingKey.kmsBackend })
+    )
+    sign.mockRestore()
 
     await waitForCredentialIssuanceSessionRecordSubject(issuer.replaySubject, {
       state: OpenId4VcIssuanceSessionState.Completed,
@@ -527,8 +540,75 @@ pUGCFdfNLQIgHGSa5u5ZqUtCrnMiaEageO71rjzBlov0YUH4+6ELioY=
     // KMS key id Must be defined for jwk-based credentials
     expect(firstSdJwtVcTenant1.holder?.method).toEqual('jwk')
     expect(firstSdJwtVcTenant1.kmsKeyId).toBeDefined()
+    expect(firstSdJwtVcTenant1.kmsBackend).toEqual(bindingKey.kmsBackend)
 
     expect(firstSdJwtVcTenant1.payload.vct).toEqual('UniversityDegreeCredential')
+
+    const notificationId = credentialResponse.credentials[0].notificationId
+    expect(notificationId).toEqual(expect.any(String))
+    if (!notificationId) throw new Error('Expected notification id')
+
+    const notificationListener = vi.fn()
+    issuer.agent.events.on(OpenId4VcIssuerEvents.IssuanceSessionNotificationReceived, notificationListener)
+
+    // A retry succeeds, a different event is rejected, and only the first notification is stored and emitted
+    const sendNotification = (notificationEvent: 'credential_accepted' | 'credential_failure') =>
+      holderTenant.modules.openid4vc.holder.sendNotification({
+        accessToken: tokenResponseTenant.accessToken,
+        dpop: credentialResponse.dpop,
+        metadata: resolvedCredentialOffer.metadata,
+        notificationId,
+        notificationEvent,
+        eventDescription: 'Credential stored',
+      })
+    await sendNotification('credential_accepted')
+    await sendNotification('credential_accepted')
+    await expect(sendNotification('credential_failure')).rejects.toMatchObject({
+      response: { notificationErrorResponseResult: { data: { error: 'invalid_notification_request' } } },
+    })
+    issuer.agent.events.off(OpenId4VcIssuerEvents.IssuanceSessionNotificationReceived, notificationListener)
+    expect(notificationListener).toHaveBeenCalledTimes(1)
+
+    const notifiedIssuanceSession = await issuerTenant.modules.openid4vc.issuer.getIssuanceSessionById(
+      issuanceSession.id
+    )
+    expect(notifiedIssuanceSession.notifications).toEqual([
+      {
+        notificationId,
+        credentialConfigurationId: 'universityDegree',
+        event: 'credential_accepted',
+        eventDescription: 'Credential stored',
+      },
+    ])
+
+    await expect(
+      holderTenant.modules.openid4vc.holder.sendNotification({
+        accessToken: tokenResponseTenant.accessToken,
+        dpop: credentialResponse.dpop,
+        metadata: resolvedCredentialOffer.metadata,
+        notificationId: 'unknown-notification-id',
+        notificationEvent: 'credential_accepted',
+      })
+    ).rejects.toMatchObject({
+      response: { notificationErrorResponseResult: { data: { error: 'invalid_notification_id' } } },
+    })
+
+    // Once the issuer deletes the issuance session, its notification ids are unknown
+    await issuerTenant.modules.openid4vc.issuer.deleteIssuanceSessionById(issuanceSession.id)
+    const deletedSessionError = await holderTenant.modules.openid4vc.holder
+      .sendNotification({
+        accessToken: tokenResponseTenant.accessToken,
+        dpop: credentialResponse.dpop,
+        metadata: resolvedCredentialOffer.metadata,
+        notificationId,
+        notificationEvent: 'credential_deleted',
+      })
+      .catch((error) => error)
+    expect(deletedSessionError).toBeInstanceOf(Openid4vciSendNotificationError)
+    expect(deletedSessionError.response.response.status).toEqual(400)
+    expect(deletedSessionError.response.notificationErrorResponseResult.data).toEqual({
+      error: 'invalid_notification_id',
+    })
 
     clearNock()
   })
@@ -603,7 +683,9 @@ pUGCFdfNLQIgHGSa5u5ZqUtCrnMiaEageO71rjzBlov0YUH4+6ELioY=
         ).json()) as AuthorizationServerMetadata
       ).dpop_signing_alg_values_supported
 
-    expect(await getDpopSigningAlgValuesSupported()).toEqual(issuerTenant.kms.supportedJwaSignatureAlgorithms())
+    expect(await getDpopSigningAlgValuesSupported()).toEqual(
+      issuerTenant.kms.supportedJwaSignatureAlgorithms({ operation: 'verify' })
+    )
 
     const issuerConfig = issuer.agent.dependencyManager.resolve(OpenId4VcIssuerModuleConfig)
     vi.spyOn(issuerConfig, 'dpopSigningAlgValuesSupported', 'get').mockReturnValue([
@@ -749,7 +831,18 @@ pUGCFdfNLQIgHGSa5u5ZqUtCrnMiaEageO71rjzBlov0YUH4+6ELioY=
 
     expect(tokenResponseTenant1.accessToken).toBeDefined()
     expect(tokenResponseTenant1.dpop?.jwk).toBeInstanceOf(Kms.PublicJwk)
-    const { payload } = Jwt.fromSerializedJwt(tokenResponseTenant1.accessToken)
+    const { header, payload } = Jwt.fromSerializedJwt(tokenResponseTenant1.accessToken)
+
+    // The kid is the jwk thumbprint of the access token key, not its KMS key id
+    expect(header).toEqual({
+      typ: 'at+jwt',
+      alg: 'EdDSA',
+      kid: await calculateJwkThumbprint({
+        hashAlgorithm: HashAlgorithm.Sha256,
+        hashCallback: getOid4vcCallbacks(holderTenant1.context).hash,
+        jwk: openIdIssuerTenant1.accessTokenKey?.publicJwk as Jwk,
+      }),
+    })
 
     expect(payload.toJson()).toEqual({
       cnf: {
@@ -818,7 +911,7 @@ pUGCFdfNLQIgHGSa5u5ZqUtCrnMiaEageO71rjzBlov0YUH4+6ELioY=
       credentialConfigurationsSupported: {
         universityDegree: universityDegreeCredentialConfigurationSupportedJwkOnly,
       },
-      credentialRequestEncryption: { jwks: [requestEncryptionKey.publicJwk] },
+      credentialRequestEncryption: { keys: [Kms.PublicJwk.fromKmsKey(requestEncryptionKey)] },
     })
     const issuerUrl = `${issuanceBaseUrl}/${openIdIssuerTenant.issuerId}`
 
@@ -829,8 +922,20 @@ pUGCFdfNLQIgHGSa5u5ZqUtCrnMiaEageO71rjzBlov0YUH4+6ELioY=
       version: 'v1',
     })
     const resolvedCredentialOffer = await holderTenant.modules.openid4vc.holder.resolveCredentialOffer(credentialOffer)
+    const { kid: _, ...requestEncryptionPublicJwk } = requestEncryptionKey.publicJwk
+    // The metadata publishes the jwk thumbprint as kid, not the KMS key id
+    const advertisedRequestEncryptionJwk = {
+      ...requestEncryptionPublicJwk,
+      kid: await calculateJwkThumbprint({
+        hashAlgorithm: HashAlgorithm.Sha256,
+        hashCallback: getOid4vcCallbacks(holderTenant.context).hash,
+        jwk: requestEncryptionPublicJwk as Jwk,
+      }),
+      alg: 'ECDH-ES',
+      use: 'enc',
+    }
     expect(resolvedCredentialOffer.metadata.credentialIssuer.credential_request_encryption).toMatchObject({
-      jwks: { keys: [{ kid: requestEncryptionKey.keyId, alg: 'ECDH-ES', use: 'enc' }] },
+      jwks: { keys: [advertisedRequestEncryptionJwk] },
       encryption_required: false,
     })
     const tokenResponse = await holderTenant.modules.openid4vc.holder.requestToken({ resolvedCredentialOffer })
@@ -854,7 +959,7 @@ pUGCFdfNLQIgHGSa5u5ZqUtCrnMiaEageO71rjzBlov0YUH4+6ELioY=
 
     const decryptedResponse = await post(
       'credential',
-      await encrypt(requestEncryptionKey.publicJwk as Jwk, {
+      await encrypt(advertisedRequestEncryptionJwk as Jwk, {
         credential_identifier: 'never-granted',
         proofs: { jwt: ['ey.ey.S'] },
       })
@@ -882,7 +987,7 @@ pUGCFdfNLQIgHGSa5u5ZqUtCrnMiaEageO71rjzBlov0YUH4+6ELioY=
     const responseEncryptionKey = await holderTenant.kms.createKey({ type: { kty: 'EC', crv: 'P-256' } })
     const credentialResponse = await post(
       'credential',
-      await encrypt(requestEncryptionKey.publicJwk as Jwk, {
+      await encrypt(advertisedRequestEncryptionJwk as Jwk, {
         credential_configuration_id: 'universityDegree',
         proofs: { jwt: [jwt] },
         credential_response_encryption: {
@@ -913,7 +1018,7 @@ pUGCFdfNLQIgHGSa5u5ZqUtCrnMiaEageO71rjzBlov0YUH4+6ELioY=
       credentialConfigurationsSupported: {
         universityDegree: universityDegreeCredentialConfigurationSupportedJwkOnly,
       },
-      credentialRequestEncryption: { required: true, jwks: [requestEncryptionKey.publicJwk] },
+      credentialRequestEncryption: { required: true, keys: [Kms.PublicJwk.fromKmsKey(requestEncryptionKey)] },
       credentialResponseEncryption: { required: true },
     })
 
@@ -955,7 +1060,7 @@ pUGCFdfNLQIgHGSa5u5ZqUtCrnMiaEageO71rjzBlov0YUH4+6ELioY=
       credentialConfigurationsSupported: {
         universityDegree: universityDegreeCredentialConfigurationSupportedJwkOnly,
       },
-      credentialRequestEncryption: { jwks: [requestEncryptionKey.publicJwk] },
+      credentialRequestEncryption: { keys: [Kms.PublicJwk.fromKmsKey(requestEncryptionKey)] },
     })
 
     const { credentialOffer } = await issuerTenant.modules.openid4vc.issuer.createCredentialOffer({
@@ -970,6 +1075,7 @@ pUGCFdfNLQIgHGSa5u5ZqUtCrnMiaEageO71rjzBlov0YUH4+6ELioY=
     const kms = holderTenant.context.resolve(Kms.KeyManagementApi)
     const createKeySpy = vi.spyOn(kms, 'createKey')
     const deleteKeySpy = vi.spyOn(kms, 'deleteKey')
+    const decryptJweSpy = vi.spyOn(JweService.prototype, 'decryptJwe')
 
     const credentialResponse = await holderTenant.modules.openid4vc.holder.requestCredentials({
       resolvedCredentialOffer,
@@ -983,11 +1089,29 @@ pUGCFdfNLQIgHGSa5u5ZqUtCrnMiaEageO71rjzBlov0YUH4+6ELioY=
       (_result, index) => (createKeySpy.mock.calls[index][0].type as { crv?: string }).crv === 'P-256'
     )
     if (!responseKeyCreation) throw new Error('Expected the holder to create a response encryption key')
-    const { keyId } = await (responseKeyCreation.value as ReturnType<typeof kms.createKey>)
-    expect(deleteKeySpy).toHaveBeenCalledWith({ keyId })
+    const { keyId, backend, publicJwk } = await (responseKeyCreation.value as ReturnType<typeof kms.createKey>)
+    expect(deleteKeySpy).toHaveBeenCalledWith({ keyId, backend })
+
+    // The issuer encrypted to the jwk thumbprint kid the holder sent, which the holder maps to its KMS key and backend
+    const responseDecryption = decryptJweSpy.mock.calls.find(
+      ([, { recipientKey }]) => recipientKey.keyId === keyId && (recipientKey as Kms.PublicJwk).kmsBackend === backend
+    )
+    if (!responseDecryption) throw new Error('Expected the holder to decrypt with its response encryption key')
+    const [, { jwe }] = responseDecryption
+    const jweHeader = JSON.parse(
+      TypedArrayEncoder.toUtf8String(TypedArrayEncoder.fromBase64Url((jwe as string).split('.')[0]))
+    )
+    expect(jweHeader.kid).toEqual(
+      await calculateJwkThumbprint({
+        hashAlgorithm: HashAlgorithm.Sha256,
+        hashCallback: getOid4vcCallbacks(holderTenant.context).hash,
+        jwk: publicJwk as Jwk,
+      })
+    )
 
     createKeySpy.mockRestore()
     deleteKeySpy.mockRestore()
+    decryptJweSpy.mockRestore()
     await holderTenant.endSession()
   })
 
@@ -1082,7 +1206,232 @@ pUGCFdfNLQIgHGSa5u5ZqUtCrnMiaEageO71rjzBlov0YUH4+6ELioY=
     await holderTenant.endSession()
   })
 
-  it('keeps the issuance session retryable after an invalid_proof or invalid_nonce error', async () => {
+  it.each(['v1', 'v1.draft15'] as const)(
+    'fails a %s issuance session after an invalid_proof error, without a c_nonce in the error',
+    async (version) => {
+      const issuerTenant = await issuer.agent.modules.tenants.getTenantAgent({ tenantId: issuer1.tenantId })
+      const holderTenant = await holder.agent.modules.tenants.getTenantAgent({ tenantId: holder1.tenantId })
+
+      const openIdIssuerTenant = await issuerTenant.modules.openid4vc.issuer.createIssuer({
+        credentialConfigurationsSupported: {
+          universityDegree: universityDegreeCredentialConfigurationSupportedJwkOnly,
+        },
+      })
+
+      const { issuanceSession, credentialOffer } = await issuerTenant.modules.openid4vc.issuer.createCredentialOffer({
+        issuerId: openIdIssuerTenant.issuerId,
+        credentialConfigurationIds: ['universityDegree'],
+        preAuthorizedCodeFlowConfig: {},
+        version,
+      })
+      const resolvedCredentialOffer =
+        await holderTenant.modules.openid4vc.holder.resolveCredentialOffer(credentialOffer)
+      const tokenResponse = await holderTenant.modules.openid4vc.holder.requestToken({ resolvedCredentialOffer })
+      expect(tokenResponse.accessTokenResponse.c_nonce).toBeUndefined()
+
+      const credentialEndpoint = `${issuanceBaseUrl}/${openIdIssuerTenant.issuerId}/credential`
+      const requestCredentialWithoutProof = async () =>
+        fetch(credentialEndpoint, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(await getDpopAuthorizationHeaders(holderTenant.context, credentialEndpoint, tokenResponse)),
+          },
+          body: JSON.stringify({ credential_configuration_id: 'universityDegree' }),
+        })
+
+      const missingProofResponse = await requestCredentialWithoutProof()
+      expect(missingProofResponse.status).toBe(400)
+      expect(await missingProofResponse.json()).toEqual({
+        error: 'invalid_proof',
+        error_description: 'Missing required proof(s) in credential request',
+      })
+
+      // A failed session denies a retry and keeps the error that failed it
+      const retryResponse = await requestCredentialWithoutProof()
+      expect(retryResponse.status).toBe(400)
+      expect(await retryResponse.json()).toEqual({ error: 'credential_request_denied' })
+
+      const issuanceSessionAfterError = await issuerTenant.modules.openid4vc.issuer.getIssuanceSessionById(
+        issuanceSession.id
+      )
+      expect(issuanceSessionAfterError.state).toBe(OpenId4VcIssuanceSessionState.Error)
+      expect(issuanceSessionAfterError.errorMessage).toContain('Missing required proof(s) in credential request')
+
+      await holderTenant.endSession()
+    }
+  )
+
+  it('keeps the issuance session retryable after an invalid_nonce error', async () => {
+    const issuerTenant = await issuer.agent.modules.tenants.getTenantAgent({ tenantId: issuer1.tenantId })
+    const holderTenant = await holder.agent.modules.tenants.getTenantAgent({ tenantId: holder1.tenantId })
+
+    const openIdIssuerTenant = await issuerTenant.modules.openid4vc.issuer.createIssuer({
+      issuerId: 'b4f1c3a8-2e0f-4a3d-9f5e-7c1b8d6a2e41',
+      credentialConfigurationsSupported: {
+        universityDegree: universityDegreeCredentialConfigurationSupportedJwkOnly,
+      },
+    })
+
+    const { issuanceSession, credentialOffer } = await issuerTenant.modules.openid4vc.issuer.createCredentialOffer({
+      issuerId: openIdIssuerTenant.issuerId,
+      credentialConfigurationIds: ['universityDegree'],
+      preAuthorizedCodeFlowConfig: {},
+      version: 'v1',
+    })
+    const resolvedCredentialOffer = await holderTenant.modules.openid4vc.holder.resolveCredentialOffer(credentialOffer)
+    const tokenResponse = await holderTenant.modules.openid4vc.holder.requestToken({ resolvedCredentialOffer })
+
+    const invalidNonceError = await holderTenant.modules.openid4vc.holder
+      .requestCredentials({
+        resolvedCredentialOffer,
+        ...tokenResponse,
+        cNonce: 'expired-nonce',
+        credentialBindingResolver,
+      })
+      .catch((error) => error)
+    expect(invalidNonceError.response.credentialErrorResponseResult.data).toEqual({
+      error: 'invalid_nonce',
+      error_description: 'Invalid nonce in credential request',
+    })
+
+    const issuanceSessionAfterError = await issuerTenant.modules.openid4vc.issuer.getIssuanceSessionById(
+      issuanceSession.id
+    )
+    expect(issuanceSessionAfterError.state).not.toBe(OpenId4VcIssuanceSessionState.Error)
+
+    const credentialResponse = await holderTenant.modules.openid4vc.holder.requestCredentials({
+      resolvedCredentialOffer,
+      ...tokenResponse,
+      cNonce: undefined,
+      credentialBindingResolver,
+    })
+    expect(credentialResponse.credentials).toHaveLength(1)
+
+    await waitForCredentialIssuanceSessionRecordSubject(issuer.replaySubject, {
+      state: OpenId4VcIssuanceSessionState.Completed,
+      issuanceSessionId: issuanceSession.id,
+      contextCorrelationId: issuerTenant.context.contextCorrelationId,
+    })
+
+    await holderTenant.endSession()
+  })
+
+  it('responds to a credential request with an access token for another subject as if the session does not exist', async () => {
+    const issuerTenant = await issuer.agent.modules.tenants.getTenantAgent({ tenantId: issuer1.tenantId })
+    const holderTenant = await holder.agent.modules.tenants.getTenantAgent({ tenantId: holder1.tenantId })
+
+    const openIdIssuerTenant = await issuerTenant.modules.openid4vc.issuer.createIssuer({
+      issuerId: '8bc91672-6a32-466c-96ec-6efca8760068',
+      credentialConfigurationsSupported: {
+        universityDegree: universityDegreeCredentialConfigurationSupportedJwkOnly,
+      },
+    })
+
+    const { credentialOffer, issuanceSession } = await issuerTenant.modules.openid4vc.issuer.createCredentialOffer({
+      issuerId: openIdIssuerTenant.issuerId,
+      credentialConfigurationIds: ['universityDegree'],
+      preAuthorizedCodeFlowConfig: {},
+      version: 'v1',
+      generateRefreshTokens: true,
+    })
+    const resolvedCredentialOffer = await holderTenant.modules.openid4vc.holder.resolveCredentialOffer(credentialOffer)
+    const tokenResponse = await holderTenant.modules.openid4vc.holder.requestToken({ resolvedCredentialOffer })
+
+    // A refresh binds the session to the subject of the new access token
+    await holderTenant.modules.openid4vc.holder.refreshToken({
+      issuerMetadata: resolvedCredentialOffer.metadata,
+      authorizationServer: tokenResponse.authorizationServer,
+      dpop: tokenResponse.dpop,
+      refreshToken: tokenResponse.refreshToken as string,
+    })
+
+    const credentialEndpoint = `${issuanceBaseUrl}/${openIdIssuerTenant.issuerId}/credential`
+    const requestCredentialWithOldToken = async () => {
+      const response = await fetch(credentialEndpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(await getDpopAuthorizationHeaders(holderTenant.context, credentialEndpoint, tokenResponse)),
+        },
+        body: JSON.stringify({ credential_configuration_id: 'universityDegree' }),
+      })
+      return { status: response.status, headers: Object.fromEntries(response.headers), body: await response.text() }
+    }
+
+    const otherSubjectResponse = await requestCredentialWithOldToken()
+    await issuerTenant.dependencyManager
+      .resolve(OpenId4VcIssuanceSessionRepository)
+      .deleteById(issuerTenant.context, issuanceSession.id)
+    const unknownSessionResponse = await requestCredentialWithOldToken()
+
+    expect(otherSubjectResponse).toMatchObject({ status: 400, body: '{"error":"credential_request_denied"}' })
+    expect({ ...otherSubjectResponse, headers: { ...otherSubjectResponse.headers, date: undefined } }).toEqual({
+      ...unknownSessionResponse,
+      headers: { ...unknownSessionResponse.headers, date: undefined },
+    })
+
+    await holderTenant.endSession()
+    await issuerTenant.endSession()
+  })
+
+  it('issues a credential once for concurrent requests, and keeps the completed session completed', async () => {
+    const issuerTenant = await issuer.agent.modules.tenants.getTenantAgent({ tenantId: issuer1.tenantId })
+    const holderTenant = await holder.agent.modules.tenants.getTenantAgent({ tenantId: holder1.tenantId })
+
+    const openIdIssuerTenant = await issuerTenant.modules.openid4vc.issuer.createIssuer({
+      issuerId: '8bc91672-6a32-466c-96ec-6efca8760068',
+      credentialConfigurationsSupported: {
+        universityDegree: universityDegreeCredentialConfigurationSupportedJwkOnly,
+        openBadge: {
+          ...universityDegreeCredentialConfigurationSupportedJwkOnly,
+          scope: 'OpenBadgeCredential',
+          vct: 'OpenBadgeCredential',
+        },
+      },
+    })
+
+    const { issuanceSession, credentialOffer } = await issuerTenant.modules.openid4vc.issuer.createCredentialOffer({
+      issuerId: openIdIssuerTenant.issuerId,
+      credentialConfigurationIds: ['universityDegree', 'openBadge'],
+      preAuthorizedCodeFlowConfig: {},
+      version: 'v1',
+    })
+    const resolvedCredentialOffer = await holderTenant.modules.openid4vc.holder.resolveCredentialOffer(credentialOffer)
+    const tokenResponse = await holderTenant.modules.openid4vc.holder.requestToken({ resolvedCredentialOffer })
+
+    const requestCredential = (credentialConfigurationId: string) =>
+      holderTenant.modules.openid4vc.holder.requestCredentials({
+        resolvedCredentialOffer,
+        ...tokenResponse,
+        credentialConfigurationIds: [credentialConfigurationId],
+        credentialBindingResolver,
+      })
+
+    const results = await Promise.allSettled([
+      requestCredential('universityDegree'),
+      requestCredential('universityDegree'),
+    ])
+    expect(results.map((result) => result.status).sort()).toEqual(['fulfilled', 'rejected'])
+
+    // The rejected duplicate request doesn't end the session, so the other credential can still be issued
+    const partiallyIssuedSession = await issuerTenant.modules.openid4vc.issuer.getIssuanceSessionById(
+      issuanceSession.id
+    )
+    expect(partiallyIssuedSession.state).toBe(OpenId4VcIssuanceSessionState.CredentialsPartiallyIssued)
+    await requestCredential('openBadge')
+
+    await expect(requestCredential('universityDegree')).rejects.toThrow('credential_request_denied')
+
+    const completedSession = await issuerTenant.modules.openid4vc.issuer.getIssuanceSessionById(issuanceSession.id)
+    expect(completedSession.state).toBe(OpenId4VcIssuanceSessionState.Completed)
+    expect(completedSession.issuedCredentials.sort()).toEqual(['openBadge', 'universityDegree'])
+
+    await holderTenant.endSession()
+    await issuerTenant.endSession()
+  })
+
+  it('issues one access token for concurrent token requests with the same pre-authorized code', async () => {
     const issuerTenant = await issuer.agent.modules.tenants.getTenantAgent({ tenantId: issuer1.tenantId })
     const holderTenant = await holder.agent.modules.tenants.getTenantAgent({ tenantId: holder1.tenantId })
 
@@ -1100,7 +1449,56 @@ pUGCFdfNLQIgHGSa5u5ZqUtCrnMiaEageO71rjzBlov0YUH4+6ELioY=
       version: 'v1',
     })
     const resolvedCredentialOffer = await holderTenant.modules.openid4vc.holder.resolveCredentialOffer(credentialOffer)
+
+    // Hold both requests before they update the session, so both pass the state check before either updates it
+    const issuanceSessionRepository = issuerTenant.dependencyManager.resolve(OpenId4VcIssuanceSessionRepository)
+    const updateByIdWithLock = issuanceSessionRepository.updateByIdWithLock.bind(issuanceSessionRepository)
+    let calls = 0
+    let releaseCalls = () => {}
+    const bothCalled = new Promise<void>((resolve) => {
+      releaseCalls = resolve
+    })
+    const updateSpy = vi.spyOn(issuanceSessionRepository, 'updateByIdWithLock').mockImplementation(async (...args) => {
+      calls++
+      if (calls === 2) releaseCalls()
+      if (calls <= 2) await bothCalled
+      return updateByIdWithLock(...args)
+    })
+
+    const requestToken = () => holderTenant.modules.openid4vc.holder.requestToken({ resolvedCredentialOffer })
+    const results = await Promise.allSettled([requestToken(), requestToken()])
+    updateSpy.mockRestore()
+    expect(results.map((result) => result.status).sort()).toEqual(['fulfilled', 'rejected'])
+    expect(results.find((result) => result.status === 'rejected')?.reason.message).toContain('invalid_grant')
+
+    const sessionAfterToken = await issuerTenant.modules.openid4vc.issuer.getIssuanceSessionById(issuanceSession.id)
+    expect(sessionAfterToken.state).toBe(OpenId4VcIssuanceSessionState.AccessTokenCreated)
+
+    await holderTenant.endSession()
+    await issuerTenant.endSession()
+  })
+
+  // Before draft 15 there is no nonce endpoint, so the wallet retries with the c_nonce from the error.
+  it('keeps a draft 11-14 issuance session retryable after an invalid_proof error, with a c_nonce in the error', async () => {
+    const issuerTenant = await issuer.agent.modules.tenants.getTenantAgent({ tenantId: issuer1.tenantId })
+    const holderTenant = await holder.agent.modules.tenants.getTenantAgent({ tenantId: holder1.tenantId })
+
+    const openIdIssuerTenant = await issuerTenant.modules.openid4vc.issuer.createIssuer({
+      issuerId: 'e0a7d2c9-5b1f-4c8e-a3d6-9f2b7e4c1a58',
+      credentialConfigurationsSupported: {
+        universityDegree: universityDegreeCredentialConfigurationSupportedJwkOnly,
+      },
+    })
+
+    const { issuanceSession, credentialOffer } = await issuerTenant.modules.openid4vc.issuer.createCredentialOffer({
+      issuerId: openIdIssuerTenant.issuerId,
+      credentialConfigurationIds: ['universityDegree'],
+      preAuthorizedCodeFlowConfig: {},
+      version: 'v1.draft11-14',
+    })
+    const resolvedCredentialOffer = await holderTenant.modules.openid4vc.holder.resolveCredentialOffer(credentialOffer)
     const tokenResponse = await holderTenant.modules.openid4vc.holder.requestToken({ resolvedCredentialOffer })
+    expect(tokenResponse.accessTokenResponse.c_nonce).toEqual(expect.any(String))
 
     const credentialEndpoint = `${issuanceBaseUrl}/${openIdIssuerTenant.issuerId}/credential`
     const missingProofResponse = await fetch(credentialEndpoint, {
@@ -1112,26 +1510,39 @@ pUGCFdfNLQIgHGSa5u5ZqUtCrnMiaEageO71rjzBlov0YUH4+6ELioY=
       body: JSON.stringify({ credential_configuration_id: 'universityDegree' }),
     })
     expect(missingProofResponse.status).toBe(400)
-    expect(await missingProofResponse.json()).toMatchObject({ error: 'invalid_proof' })
+    const missingProofError = (await missingProofResponse.json()) as { c_nonce: string }
+    expect(missingProofError).toEqual({
+      error: 'invalid_proof',
+      error_description: 'Missing required proof(s) in credential request',
+      c_nonce: expect.any(String),
+      c_nonce_expires_in: expect.any(Number),
+    })
 
-    await expect(
-      holderTenant.modules.openid4vc.holder.requestCredentials({
+    // Drafts 11 to 14 have no invalid_nonce error
+    const invalidNonceError = await holderTenant.modules.openid4vc.holder
+      .requestCredentials({
         resolvedCredentialOffer,
         ...tokenResponse,
         cNonce: 'expired-nonce',
         credentialBindingResolver,
       })
-    ).rejects.toThrow('invalid_nonce')
+      .catch((error) => error)
+    expect(invalidNonceError.response.credentialErrorResponseResult.data).toEqual({
+      error: 'invalid_proof',
+      error_description: 'Invalid nonce in credential request',
+      c_nonce: expect.any(String),
+      c_nonce_expires_in: expect.any(Number),
+    })
 
-    const issuanceSessionAfterErrors = await issuerTenant.modules.openid4vc.issuer.getIssuanceSessionById(
+    const issuanceSessionAfterError = await issuerTenant.modules.openid4vc.issuer.getIssuanceSessionById(
       issuanceSession.id
     )
-    expect(issuanceSessionAfterErrors.state).not.toBe(OpenId4VcIssuanceSessionState.Error)
+    expect(issuanceSessionAfterError.state).not.toBe(OpenId4VcIssuanceSessionState.Error)
 
     const credentialResponse = await holderTenant.modules.openid4vc.holder.requestCredentials({
       resolvedCredentialOffer,
       ...tokenResponse,
-      cNonce: undefined,
+      cNonce: missingProofError.c_nonce,
       credentialBindingResolver,
     })
     expect(credentialResponse.credentials).toHaveLength(1)
@@ -1143,6 +1554,61 @@ pUGCFdfNLQIgHGSa5u5ZqUtCrnMiaEageO71rjzBlov0YUH4+6ELioY=
     })
 
     await holderTenant.endSession()
+  })
+
+  it('token endpoint rejects a pre-authorized code of another issuer', async () => {
+    const issuerTenant = await issuer.agent.modules.tenants.getTenantAgent({ tenantId: issuer1.tenantId })
+    const holderTenant = await holder.agent.modules.tenants.getTenantAgent({ tenantId: holder1.tenantId })
+
+    const [offerIssuer, otherIssuer] = await Promise.all(
+      ['8bc91672-6a32-466c-96ec-6efca8760068', '2f1b7a3e-5c0d-4f1a-9b55-0d7f6f0a9c11'].map((issuerId) =>
+        issuerTenant.modules.openid4vc.issuer.createIssuer({
+          issuerId,
+          credentialConfigurationsSupported: {
+            universityDegree: universityDegreeCredentialConfigurationSupportedJwkOnly,
+          },
+        })
+      )
+    )
+
+    const { issuanceSession } = await issuerTenant.modules.openid4vc.issuer.createCredentialOffer({
+      issuerId: offerIssuer.issuerId,
+      credentialConfigurationIds: ['universityDegree'],
+      preAuthorizedCodeFlowConfig: {},
+      version: 'v1',
+    })
+
+    const dpopKey = await holderTenant.kms.createKey({ type: { kty: 'EC', crv: 'P-256' } })
+    const requestAccessToken = async (issuerId: string) => {
+      const tokenEndpoint = `${issuanceBaseUrl}/${issuerId}/token`
+      return fetch(tokenEndpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+          ...(await createDpopHeadersForRequest({
+            request: { method: 'POST', url: tokenEndpoint },
+            callbacks: getOid4vcCallbacks(holderTenant.context),
+            signer: { method: 'jwk', alg: 'ES256', publicJwk: dpopKey.publicJwk as Jwk },
+          })),
+        },
+        body: new URLSearchParams({
+          grant_type: preAuthorizedCodeGrantIdentifier,
+          'pre-authorized_code': issuanceSession.preAuthorizedCode as string,
+        }).toString(),
+      })
+    }
+
+    const otherIssuerResponse = await requestAccessToken(otherIssuer.issuerId)
+    expect(otherIssuerResponse.status).toBe(400)
+    expect(await otherIssuerResponse.json()).toMatchObject({ error: 'invalid_grant' })
+    expect((await issuerTenant.modules.openid4vc.issuer.getIssuanceSessionById(issuanceSession.id)).state).toBe(
+      OpenId4VcIssuanceSessionState.OfferCreated
+    )
+
+    expect((await requestAccessToken(offerIssuer.issuerId)).status).toBe(200)
+
+    await holderTenant.endSession()
+    await issuerTenant.endSession()
   })
 
   it('accepts a valid tx_code after an invalid one', async () => {

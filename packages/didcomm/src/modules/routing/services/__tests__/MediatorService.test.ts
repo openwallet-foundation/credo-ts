@@ -147,6 +147,7 @@ describe('MediatorService - default config', () => {
       await expect(mediatorService.createMediatorRoutingRecord(agentContext)).resolves.toBe(storedRecord)
 
       const [, unsavedRecord] = mockFunction(mediatorRoutingRepository.save).mock.calls[0]
+      expect(unsavedRecord.routingKeys[0]).toMatchObject({ kmsBackend: 'node' })
       await expect(
         agentContext.resolve(Kms.KeyManagementApi).getPublicKey({ keyId: unsavedRecord.routingKeysWithKeyId[0].keyId })
       ).rejects.toThrow(Kms.KeyManagementKeyNotFoundError)
@@ -644,7 +645,7 @@ describe('MediatorService - v2 (Coordinate Mediation 2.0)', () => {
       const recordInCallback = routingRecord(ed25519RoutingKey)
       const storedRecord = routingRecord(ed25519RoutingKey, x25519RoutingKey)
       mockFunction(mediatorRoutingRepository.updateByIdWithLock).mockImplementationOnce(
-        async (_agentContext, _id, callback) => callback(recordInCallback)
+        async (_agentContext, _id, callback) => (await callback(recordInCallback)) || undefined
       )
       mockFunction(mediatorRoutingRepository.getById).mockResolvedValueOnce(storedRecord)
 
@@ -660,7 +661,7 @@ describe('MediatorService - v2 (Coordinate Mediation 2.0)', () => {
       const warn = vi.spyOn(agentConfig.logger, 'warn')
       const recordInCallback = routingRecord(ed25519RoutingKey)
       mockFunction(mediatorRoutingRepository.updateByIdWithLock).mockImplementationOnce(
-        async (_agentContext, _id, callback) => callback(recordInCallback)
+        async (_agentContext, _id, callback) => (await callback(recordInCallback)) || undefined
       )
       mockFunction(mediatorRoutingRepository.getById).mockImplementationOnce(async () => {
         const storedRecord = recordInCallback.clone()
@@ -839,6 +840,56 @@ describe('MediatorService - v2 (Coordinate Mediation 2.0)', () => {
       expect(mediationRecord.recipientDids ?? []).not.toContain(recipientDid)
       expect(response.updated).toEqual([
         { recipientDid, action: KeylistUpdateActionV2.add, result: KeylistUpdateResultV2.ClientError },
+      ])
+    })
+
+    test('adds the did:key of an X25519 key agreement key', async () => {
+      const ed25519RecipientDid = 'did:key:z6Mkk5MA1CHPqnzvuCkrnevzvMJFJ5fXoYJjDNf6dn5i9Xf7'
+      const x25519RecipientDid = 'did:key:z6LSrxSLdK2MGB1kWYtJgNb7oVmLEN89Tniy39EqxVUncbGv'
+      const mediationRecord = new DidCommMediationRecord({
+        connectionId: 'connectionId',
+        role: DidCommMediationRole.Mediator,
+        state: DidCommMediationState.Granted,
+        threadId: 'threadId',
+        protocolVersion: 'v2',
+      })
+
+      mockFunction(mediationRepository.getByConnectionId).mockResolvedValue(mediationRecord)
+      mockFunction(mediationRepository.findByQuery).mockResolvedValue([])
+      mockFunction(mediationRepository.update).mockResolvedValue(undefined)
+
+      // A v2 mediatee registers both the Ed25519 and the X25519 did:key of a new connection
+      const keylistUpdate = new DidCommKeylistUpdateV2Message({
+        updates: [
+          { recipientDid: ed25519RecipientDid, action: KeylistUpdateActionV2.add },
+          { recipientDid: x25519RecipientDid, action: KeylistUpdateActionV2.add },
+        ],
+      })
+      keylistUpdate.setThread({ threadId: 'threadId' })
+
+      const response = await mediatorService.processKeylistUpdateV2(
+        new DidCommInboundMessageContext(keylistUpdate, {
+          senderKey: testSenderKey,
+          connection: mockConnection,
+          agentContext,
+        })
+      )
+
+      // The Ed25519 did:key is checked in both indexes, the X25519 did:key only in `recipientDids`
+      expect(mediationRepository.findByQuery).toHaveBeenCalledWith(
+        agentContext,
+        { recipientKeys: [didKeyToVerkey(ed25519RecipientDid)] },
+        { limit: 1 }
+      )
+      expect(mediationRepository.findByQuery).toHaveBeenCalledWith(
+        agentContext,
+        { recipientDids: [x25519RecipientDid] },
+        { limit: 1 }
+      )
+      expect(mediationRecord.recipientDids).toEqual([ed25519RecipientDid, x25519RecipientDid])
+      expect(response.updated).toEqual([
+        { recipientDid: ed25519RecipientDid, action: KeylistUpdateActionV2.add, result: KeylistUpdateResultV2.Success },
+        { recipientDid: x25519RecipientDid, action: KeylistUpdateActionV2.add, result: KeylistUpdateResultV2.Success },
       ])
     })
   })

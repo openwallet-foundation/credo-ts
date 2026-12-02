@@ -17,6 +17,8 @@ export interface DecryptedDidCommEnvelope {
   authenticatedSenderDid?: string
   /** DIDComm v2: our DID the envelope was addressed to. */
   recipientDid?: string
+  /** DIDComm v2: `to` as the sender wrote it. `plaintextMessage` has our DID in the form of its record. */
+  wireTo?: string[]
 }
 
 export interface DidCommReturnRouteOptions {
@@ -77,7 +79,7 @@ export interface DidCommEnvelope<Version extends DidCommVersion = DidCommVersion
 
   /**
    * Open an encrypted envelope. The returned plaintext is always in v1 shape, so message handlers
-   * and the dispatcher stay free of version logic.
+   * and the dispatcher handle one shape.
    */
   unpack(agentContext: AgentContext, encryptedMessage: DidCommEncryptedMessage): Promise<DecryptedDidCommEnvelope>
 

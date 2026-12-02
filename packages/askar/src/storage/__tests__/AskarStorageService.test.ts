@@ -163,6 +163,22 @@ describe('AskarStorageService', () => {
     })
   })
 
+  describe('store failures', () => {
+    it('logs an error when the store fails, not when the record already exists', async () => {
+      const logError = vi.spyOn(agentContext.config.logger, 'error')
+      const record = await insertRecord({ id: 'test-id' })
+
+      await expect(storageService.save(agentContext, record)).rejects.toThrow(RecordDuplicateError)
+      expect(logError).not.toHaveBeenCalled()
+
+      const cause = new Error('store is gone')
+      vi.spyOn(storeManager, 'getInitializedStoreWithProfile').mockRejectedValueOnce(cause)
+
+      await expect(storageService.save(agentContext, record)).rejects.toThrow('Error saving record')
+      expect(logError).toHaveBeenCalledWith('Error occurred during transaction, rollback', { error: cause })
+    })
+  })
+
   describe('getById()', () => {
     it('should throw RecordNotFoundError if the record does not exist', async () => {
       return expect(() => storageService.getById(agentContext, TestRecord, 'does-not-exist')).rejects.toThrow(
@@ -281,6 +297,32 @@ describe('AskarStorageService', () => {
       // Verify the update persisted
       const retrievedRecord = await storageService.getById(agentContext, TestRecord, 'test-id')
       expect(retrievedRecord.foo).toBe('transaction-test')
+    })
+
+    it('should rethrow an error from the callback as is, without updating the record', async () => {
+      await insertRecord({ id: 'test-id' })
+      const error = new Error('Not allowed')
+
+      await expect(
+        storageService.updateByIdWithLock(agentContext, TestRecord, 'test-id', async (record) => {
+          record.foo = 'not-stored'
+          throw error
+        })
+      ).rejects.toBe(error)
+
+      const retrievedRecord = await storageService.getById(agentContext, TestRecord, 'test-id')
+      expect(retrievedRecord.foo).not.toBe('not-stored')
+    })
+
+    it('should rethrow an error thrown synchronously by the callback as is', async () => {
+      await insertRecord({ id: 'test-id' })
+      const error = new Error('Not allowed')
+
+      await expect(
+        storageService.updateByIdWithLock(agentContext, TestRecord, 'test-id', () => {
+          throw error
+        })
+      ).rejects.toBe(error)
     })
 
     it('should return the updated record', async () => {
