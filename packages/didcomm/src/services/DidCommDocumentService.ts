@@ -20,7 +20,7 @@ import {
   type ResolvedDidCommService,
   verkeyToPublicJwk,
 } from '@credo-ts/core'
-import { toAbsoluteDidUrl } from '../modules/connections/services/helpers'
+import { getServiceEndpointEntries, toAbsoluteDidUrl } from '../modules/connections/services/helpers'
 import type { DidCommVersion } from '../util/didcommVersion'
 
 export interface GetSupportedDidCommVersionsFromDidDocResult {
@@ -60,9 +60,7 @@ export class DidCommDocumentService {
     // The DIDComm v1 services first, in priority order, then the DIDComm v2 services
     const allDidCommServices = [...didDocument.didCommServices, ...didDocument.didCommV2Services]
 
-    const didCommServices = parseDid(did).fragment
-      ? allDidCommServices.filter((service) => service.id === did)
-      : allDidCommServices
+    const didCommServices = filterServicesByDidUrl(did, allDidCommServices)
 
     if (parseDid(did).fragment && didCommServices.length === 0) {
       throw new CredoError(
@@ -187,12 +185,9 @@ export class DidCommDocumentService {
 
     const resolvedServices: ResolvedDidCommService[] = []
 
-    // If did specifies a particular service, filter by its id
     // The DIDComm v1 services first, in priority order, then the DIDComm v2 services
     const allDidCommServices = [...didDocument.didCommServices, ...didDocument.didCommV2Services]
-    const didCommServices = parseDid(did).fragment
-      ? allDidCommServices.filter((service) => service.id === did)
-      : allDidCommServices
+    const didCommServices = filterServicesByDidUrl(did, allDidCommServices)
 
     // FIXME: we currently retrieve did documents for all didcomm services in the did document, and we don't have caching
     // yet so this will re-trigger ledger resolves for each one. Should we only resolve the first service, then the second service, etc...?
@@ -295,34 +290,36 @@ export class DidCommDocumentService {
           recipientKeys.push(publicJwk)
         }
 
-        let routingKeyRefs: string[] = []
-        if (didCommService.type === NewDidCommV2Service.type) {
-          const v2 = didCommService as NewDidCommV2Service
-          const se = v2.serviceEndpoint
-          const first = Array.isArray(se) ? se[0] : se
-          routingKeyRefs = first?.routingKeys ?? []
-        } else {
-          routingKeyRefs = (didCommService as DidCommV2Service).routingKeys ?? []
-        }
-        const endpoint =
-          'firstServiceEndpointUri' in didCommService
-            ? (didCommService as NewDidCommV2Service).firstServiceEndpointUri
-            : typeof didCommService.serviceEndpoint === 'string'
-              ? didCommService.serviceEndpoint
-              : (didCommService.serviceEndpoint as { uri?: string })?.uri
-        if (endpoint) {
-          const routingKeys = await this.resolveRoutingKeyReferences(agentContext, routingKeyRefs)
-          const expanded = this.expandV2EndpointIfRoutingDid(agentContext, endpoint, routingKeys, true) ?? {
-            endpoint,
-            routingKeys,
+        // Every serviceEndpoint entry becomes a service to try, in order of preference, so the sender can
+        // fail over between them. An entry whose routing keys do not resolve is skipped, since the other
+        // entries may still work; the error is thrown only when no entry resolves.
+        const entries = getServiceEndpointEntries(didCommService)
+        let lastError: unknown
+        let resolvedEntries = 0
+        for (const [index, { uri, routingKeys: routingKeyRefs }] of entries.entries()) {
+          if (!uri) continue
+          try {
+            const routingKeys = await this.resolveRoutingKeyReferences(agentContext, routingKeyRefs ?? [])
+            const expanded = this.expandV2EndpointIfRoutingDid(agentContext, uri, routingKeys, true) ?? {
+              endpoint: uri,
+              routingKeys,
+            }
+            resolvedServices.push({
+              id: didCommService.id,
+              recipientKeys: recipientKeys as Kms.PublicJwk<Kms.Ed25519PublicJwk>[],
+              routingKeys: expanded.routingKeys,
+              serviceEndpoint: expanded.endpoint,
+            })
+            resolvedEntries += 1
+          } catch (error) {
+            lastError = error
+            agentContext.config.logger.warn(
+              `Skipping serviceEndpoint entry ${index + 1} of ${entries.length} of service '${didCommService.id}': its routing keys could not be resolved`,
+              { uri, error }
+            )
           }
-          resolvedServices.push({
-            id: didCommService.id,
-            recipientKeys: recipientKeys as Kms.PublicJwk<Kms.Ed25519PublicJwk>[],
-            routingKeys: expanded.routingKeys,
-            serviceEndpoint: expanded.endpoint,
-          })
         }
+        if (resolvedEntries === 0 && lastError !== undefined) throw lastError
       }
     }
 
@@ -406,4 +403,17 @@ export class DidCommDocumentService {
     didDocument.findVerificationMethodByPublicKey(publicJwk)
     return { didDocument, keys: didRecord.keys }
   }
+}
+
+/**
+ * The services a DID URL with a fragment names, or all services when it has none.
+ *
+ * Relative service ids are resolved against the requested DID rather than the document id, because a short-form
+ * did:peer:4 resolves to a document whose id is the long form.
+ */
+function filterServicesByDidUrl<Service extends { id: string }>(did: string, services: Service[]): Service[] {
+  const parsedDid = parseDid(did)
+  if (!parsedDid.fragment) return services
+
+  return services.filter((service) => toAbsoluteDidUrl(parsedDid.did, service.id) === did)
 }

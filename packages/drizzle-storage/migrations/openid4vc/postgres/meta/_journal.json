@@ -82,8 +82,15 @@
     {
       "idx": 11,
       "version": "7",
-      "when": 1794354080459,
-      "tag": "0011_add_issuance_session_notifications",
+      "when": 1794767957565,
+      "tag": "0011_kms_key_references",
+      "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1796224436536,
+      "tag": "0012_add_issuance_session_notifications",
       "breakpoints": true
     }
   ]

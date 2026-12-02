@@ -20,6 +20,7 @@ import { MdocApi, MdocRecord, type MdocSessionTranscriptOptions } from '../mdoc'
 import { MdocDeviceResponse } from '../mdoc/MdocDeviceResponse'
 import type { SdJwtVcRecord } from '../sd-jwt-vc'
 import { SdJwtVcApi } from '../sd-jwt-vc'
+import { getStoredHolderKmsKeyId } from '../sd-jwt-vc/utils'
 import type { W3cCredentialRecord, W3cJsonPresentation } from '../vc'
 import {
   ClaimFormat,
@@ -129,6 +130,10 @@ export class DifPresentationExchangeService {
       {
         limitDisclosureSignatureSuites: ['DataIntegrityProof.anoncreds-2023'],
         presentationSubmission,
+        // A separate submission is external, so pex evaluates the credential that path_nested points at
+        presentationSubmissionLocation: presentationSubmission
+          ? DifPresentationExchangeSubmissionLocation.EXTERNAL
+          : undefined,
       }
     )
 
@@ -595,8 +600,9 @@ export class DifPresentationExchangeService {
 
         // NOTE: we use the kmsKeyId from the first credential. We don't support the new useMode (for single-use credentials) for PEX
         const originalSdJwtVc = sdJwtVcApi.fromCompact(sdJwtInput.compactSdJwtVc)
-        originalSdJwtVc.kmsKeyId =
-          presentationToCreate.verifiableCredentials[0].credential.credentialInstances[0].kmsKeyId
+        const [credentialInstance] = presentationToCreate.verifiableCredentials[0].credential.credentialInstances
+        originalSdJwtVc.kmsKeyId = getStoredHolderKmsKeyId(originalSdJwtVc.holder, credentialInstance.kmsKeyId)
+        originalSdJwtVc.kmsBackend = credentialInstance.kmsBackend
 
         const sdJwtVc = await sdJwtVcApi.present({
           sdJwtVc: originalSdJwtVc,

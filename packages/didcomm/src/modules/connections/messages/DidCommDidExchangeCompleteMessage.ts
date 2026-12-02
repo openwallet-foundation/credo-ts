@@ -1,4 +1,5 @@
 import { DidCommMessage } from '../../../DidCommMessage'
+import type { DidCommVersion } from '../../../util/didcommVersion'
 import { IsValidMessageType, parseMessageType } from '../../../util/messageType'
 
 export interface DidCommDidExchangeCompleteMessageOptions {
@@ -11,6 +12,8 @@ export interface DidCommDidExchangeCompleteMessageOptions {
  * @see https://github.com/hyperledger/aries-rfcs/blob/main/features/0023-did-exchange/README.md#3-exchange-complete
  */
 export class DidCommDidExchangeCompleteMessage extends DidCommMessage {
+  public readonly supportedDidCommVersions: DidCommVersion[] = ['v1']
+
   public constructor(options: DidCommDidExchangeCompleteMessageOptions) {
     super()
 

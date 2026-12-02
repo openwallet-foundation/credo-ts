@@ -9,6 +9,7 @@ import { uuid } from '../../../utils/uuid'
 import { zNonEmptyArray } from '../../../utils/zod'
 import type { KnownJwaSignatureAlgorithm } from '../../kms'
 import { Mdoc } from '../Mdoc'
+import { MdocError } from '../MdocError'
 
 export type DefaultMdocRecordTags = {
   docType: string
@@ -47,6 +48,11 @@ export type MdocRecordInstances = NonEmptyArray<{
    * credential is bound to a legacy key id (which can be calculated based on the key)
    */
   kmsKeyId?: string
+
+  /**
+   * The kms backend that holds `kmsKeyId`.
+   */
+  kmsBackend?: string
 }>
 
 const mdocRecordEncodingSchema = createRecordEncodingSchema(
@@ -55,6 +61,7 @@ const mdocRecordEncodingSchema = createRecordEncodingSchema(
       z.object({
         issuerSignedBase64Url: z.string(),
         kmsKeyId: z.string().nullish(),
+        kmsBackend: z.string().optional(),
       })
     ).nullish(),
     multiInstanceState: z.string().nullish(),
@@ -115,16 +122,23 @@ export class MdocRecord extends BaseRecord<DefaultMdocRecordTags> {
 
     const mdoc = new Mdoc(this.#decodedFirstCredential.issuerSigned)
     mdoc.deviceKeyId = this.credentialInstances[0].kmsKeyId ?? mdoc.deviceKey?.legacyKeyId
+    mdoc.deviceKmsBackend = this.credentialInstances[0].kmsBackend
 
     return mdoc
   }
 
   public static fromMdoc(mdoc: Mdoc) {
+    // Only the caller knows which key it created for this mdoc, the issuer could bind it to any of our keys.
+    if (!mdoc.deviceKeyId) {
+      throw new MdocError("Set 'deviceKeyId' on the mdoc to the KMS key id of its device key before storing it.")
+    }
+
     return new MdocRecord({
       credentialInstances: [
         {
           issuerSignedBase64Url: mdoc.base64Url,
           kmsKeyId: mdoc.deviceKeyId,
+          kmsBackend: mdoc.deviceKmsBackend,
         },
       ],
     })

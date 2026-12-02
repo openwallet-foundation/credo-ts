@@ -7,9 +7,12 @@ import {
   DidRepository,
   DidResolverService,
   didDocumentToNumAlgo2Did,
+  didDocumentToNumAlgo4Did,
+  didToNumAlgo4DidDocument,
   getEd25519VerificationKey2018,
   getX25519KeyAgreementKey2019,
   IndyAgentService,
+  JsonTransformer,
   Kms,
   NewDidCommV2Service,
   NewDidCommV2ServiceEndpoint,
@@ -222,6 +225,33 @@ describe('DidCommDocumentService', () => {
       expect(resolved).toHaveLength(1)
     })
 
+    test('resolves the service a DID URL identifies when the service id is relative', async () => {
+      const did = 'did:example:relative'
+      const recipientKey: VerificationMethod = {
+        type: 'Ed25519VerificationKey2018',
+        controller: did,
+        id: '#key-1',
+        publicKeyBase58: 'GyYtYWU1vjwd5PFJM4VSX5aUiSV3TyZMuLBJBTQvfdF8',
+      }
+      const createService = (id: string, serviceEndpoint: string) =>
+        new DidCommV1Service({ id, serviceEndpoint, recipientKeys: [recipientKey.id], priority: 0 })
+      mockFunction(didResolverService.resolveDidDocument).mockResolvedValue(
+        new DidDocument({
+          id: did,
+          verificationMethod: [recipientKey],
+          authentication: [recipientKey.id],
+          service: [
+            createService('#inline-0', 'https://first.example'),
+            createService('#inline-1', 'https://second.example'),
+          ],
+        })
+      )
+
+      const resolved = await didCommDocumentService.resolveServicesFromDid(agentContext, `${did}#inline-1`)
+
+      expect(resolved.map(({ serviceEndpoint }) => serviceEndpoint)).toEqual(['https://second.example'])
+    })
+
     test('resolves NewDidCommV2Service routingKeys for mediation (DIDCommMessaging endpoint)', async () => {
       const publicKeyBase58Ed25519 = 'GyYtYWU1vjwd5PFJM4VSX5aUiSV3TyZMuLBJBTQvfdF8'
       const publicKeyBase58X25519 = 'S3AQEEKkGYrrszT9D55ozVVX2XixYp8uynqVm4okbud'
@@ -275,6 +305,79 @@ describe('DidCommDocumentService', () => {
       expect(resolved[0].routingKeys[0].equals(ed25519Key)).toBe(true)
     })
 
+    test('resolves one service per serviceEndpoint entry of a DIDComm v2 service, in order', async () => {
+      const aliceDoc = new DidDocument({
+        id: 'did:example:alice',
+        service: [
+          new NewDidCommV2Service({
+            id: 'did:example:alice#dm',
+            serviceEndpoint: [
+              new NewDidCommV2ServiceEndpoint({ uri: 'https://primary.example/didcomm' }),
+              new NewDidCommV2ServiceEndpoint({ uri: 'wss://fallback.example/didcomm' }),
+            ],
+          }),
+        ],
+      })
+      mockFunction(didResolverService.resolveDidDocument).mockResolvedValue(aliceDoc)
+
+      const resolved = await didCommDocumentService.resolveServicesFromDid(agentContext, 'did:example:alice')
+
+      expect(resolved.map((service) => service.serviceEndpoint)).toEqual([
+        'https://primary.example/didcomm',
+        'wss://fallback.example/didcomm',
+      ])
+      expect(resolved.map((service) => service.id)).toEqual(['did:example:alice#dm', 'did:example:alice#dm'])
+    })
+
+    test('skips a serviceEndpoint entry whose routing keys do not resolve and keeps the others', async () => {
+      const aliceDoc = new DidDocument({
+        id: 'did:example:alice',
+        service: [
+          new NewDidCommV2Service({
+            id: 'did:example:alice#dm',
+            serviceEndpoint: [
+              new NewDidCommV2ServiceEndpoint({
+                uri: 'https://primary.example/didcomm',
+                routingKeys: ['did:example:mediator#key-1'],
+              }),
+              new NewDidCommV2ServiceEndpoint({ uri: 'wss://fallback.example/didcomm' }),
+            ],
+          }),
+        ],
+      })
+      mockFunction(didResolverService.resolveDidDocument).mockImplementation(async (_agentContext, did) => {
+        if (did === 'did:example:alice') return aliceDoc
+        throw new Error(`Unable to resolve ${did}`)
+      })
+
+      const resolved = await didCommDocumentService.resolveServicesFromDid(agentContext, 'did:example:alice')
+
+      expect(resolved.map((service) => service.serviceEndpoint)).toEqual(['wss://fallback.example/didcomm'])
+    })
+
+    test('throws when no serviceEndpoint entry of a DIDComm v2 service resolves', async () => {
+      const aliceDoc = new DidDocument({
+        id: 'did:example:alice',
+        service: [
+          new NewDidCommV2Service({
+            id: 'did:example:alice#dm',
+            serviceEndpoint: new NewDidCommV2ServiceEndpoint({
+              uri: 'https://primary.example/didcomm',
+              routingKeys: ['did:example:mediator#key-1'],
+            }),
+          }),
+        ],
+      })
+      mockFunction(didResolverService.resolveDidDocument).mockImplementation(async (_agentContext, did) => {
+        if (did === 'did:example:alice') return aliceDoc
+        throw new Error(`Unable to resolve ${did}`)
+      })
+
+      await expect(didCommDocumentService.resolveServicesFromDid(agentContext, 'did:example:alice')).rejects.toThrow(
+        'Unable to resolve did:example:mediator#key-1'
+      )
+    })
+
     test('resolves keyAgreement routing keys for a DIDComm v2 service', async () => {
       const mediatorKeyAgreementKey = Kms.PublicJwk.fromPublicKey({
         kty: 'OKP',
@@ -321,6 +424,52 @@ describe('DidCommDocumentService', () => {
       expect(resolved.routingKeys[0].equals(mediatorKeyAgreementKey)).toBe(true)
       expect(resolved.routingKeys[0].keyId).toBe('did:example:mediator#kx')
       expect(resolved.routingKeys[1].equals(bareDidKeyRoutingKey)).toBe(true)
+    })
+
+    test('resolves a DIDComm v2.0 service whose serviceEndpoint is a string', async () => {
+      const mediatorKeyAgreementKey = Kms.PublicJwk.fromPublicKey({
+        kty: 'OKP',
+        crv: 'X25519',
+        publicKey: new Uint8Array(32).fill(7),
+      })
+      const mediatorDoc = new DidDocument({
+        id: 'did:example:mediator',
+        verificationMethod: [
+          {
+            id: 'did:example:mediator#kx',
+            type: 'X25519KeyAgreementKey2019',
+            controller: 'did:example:mediator',
+            publicKeyBase58: TypedArrayEncoder.toBase58(mediatorKeyAgreementKey.publicKey.publicKey),
+          },
+        ],
+        keyAgreement: ['did:example:mediator#kx'],
+      })
+      // Parsed from JSON, as resolvers do, so the service keeps its DIDCommMessaging type
+      const aliceDoc = JsonTransformer.fromJSON(
+        {
+          id: 'did:example:alice',
+          service: [
+            {
+              id: 'did:example:alice#dm',
+              type: 'DIDCommMessaging',
+              serviceEndpoint: 'https://mediator.example/didcomm',
+              routingKeys: ['did:example:mediator#kx'],
+              accept: ['didcomm/v2'],
+            },
+          ],
+        },
+        DidDocument
+      )
+      mockFunction(didResolverService.resolveDidDocument).mockImplementation(async (_, did) =>
+        did.startsWith('did:example:mediator') ? mediatorDoc : aliceDoc
+      )
+
+      const resolved = await didCommDocumentService.resolveServicesFromDid(agentContext, 'did:example:alice')
+
+      expect(resolved).toHaveLength(1)
+      expect(resolved[0].serviceEndpoint).toBe('https://mediator.example/didcomm')
+      expect(resolved[0].routingKeys).toHaveLength(1)
+      expect(resolved[0].routingKeys[0].equals(mediatorKeyAgreementKey)).toBe(true)
     })
 
     test('uses one keyAgreement hop for a DIDComm v2 mediator DID endpoint', async () => {
@@ -628,6 +777,74 @@ describe('DidCommDocumentService', () => {
         agentContext,
         'did:example:frag#v2'
       )
+      expect(result.versions).toEqual(['v2'])
+    })
+
+    test('v1 only when fragment selects a v1 service with a relative id', async () => {
+      mockFunction(didResolverService.resolveDidDocument).mockResolvedValue(
+        new DidDocument({
+          context: ['https://w3id.org/did/v1'],
+          id: 'did:example:frag',
+          service: [
+            new DidCommV1Service({
+              id: '#v1',
+              serviceEndpoint: 'https://v1.example',
+              recipientKeys: ['did:example:frag#key-1'],
+            }),
+            new NewDidCommV2Service({
+              id: '#v2',
+              serviceEndpoint: new NewDidCommV2ServiceEndpoint({ uri: 'https://v2.example', accept: ['didcomm/v2'] }),
+            }),
+          ],
+        })
+      )
+      const result = await didCommDocumentService.getSupportedDidCommVersionsFromDidDoc(
+        agentContext,
+        'did:example:frag#v1'
+      )
+      expect(result.versions).toEqual(['v1'])
+    })
+  })
+
+  describe('short-form did:peer:4 DID URL', () => {
+    const placeholderDid = 'did:example:placeholder'
+    const keyAgreementKey: VerificationMethod = {
+      type: 'X25519KeyAgreementKey2019',
+      controller: placeholderDid,
+      id: '#key-1',
+      publicKeyBase58: 'S3AQEEKkGYrrszT9D55ozVVX2XixYp8uynqVm4okbud',
+    }
+    const createService = (id: string, uri: string) =>
+      new NewDidCommV2Service({ id, serviceEndpoint: new NewDidCommV2ServiceEndpoint({ uri }) })
+    // PeerDidResolver returns a short-form did:peer:4 as the document of its long form, with the long form as id
+    const { shortFormDid, longFormDid } = didDocumentToNumAlgo4Did(
+      new DidDocument({
+        id: placeholderDid,
+        verificationMethod: [keyAgreementKey],
+        keyAgreement: [keyAgreementKey.id],
+        service: [
+          createService('#service-0', 'https://first.example'),
+          createService('#service-1', 'https://second.example'),
+        ],
+      })
+    )
+
+    test('resolveServicesFromDid resolves the service the DID URL identifies', async () => {
+      mockFunction(didResolverService.resolveDidDocument).mockResolvedValue(didToNumAlgo4DidDocument(longFormDid))
+
+      const resolved = await didCommDocumentService.resolveServicesFromDid(agentContext, `${shortFormDid}#service-1`)
+
+      expect(resolved.map(({ serviceEndpoint }) => serviceEndpoint)).toEqual(['https://second.example'])
+    })
+
+    test('getSupportedDidCommVersionsFromDidDoc finds the service the DID URL identifies', async () => {
+      mockFunction(didResolverService.resolveDidDocument).mockResolvedValue(didToNumAlgo4DidDocument(longFormDid))
+
+      const result = await didCommDocumentService.getSupportedDidCommVersionsFromDidDoc(
+        agentContext,
+        `${shortFormDid}#service-1`
+      )
+
       expect(result.versions).toEqual(['v2'])
     })
   })

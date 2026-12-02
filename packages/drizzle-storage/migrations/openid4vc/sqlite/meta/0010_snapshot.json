@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "ec1798fe-6c22-4b40-a598-7b14c9018bd1",
+  "id": "90f17aca-e7e6-4b62-b8e0-59cc96868632",
   "prevId": "16111bcf-1898-4cdb-91f6-a2c3dde17333",
   "tables": {
     "OpenId4VcIssuanceSession": {
@@ -154,20 +154,6 @@
           "notNull": false,
           "autoincrement": false
         },
-        "notifications": {
-          "name": "notifications",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "notification_ids": {
-          "name": "notification_ids",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
         "chainedIdentity": {
           "name": "chainedIdentity",
           "type": "text",
@@ -314,8 +300,22 @@
           "notNull": false,
           "autoincrement": false
         },
+        "access_token_key": {
+          "name": "access_token_key",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
         "access_token_signer_kms_backend": {
           "name": "access_token_signer_kms_backend",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "previous_access_token_keys": {
+          "name": "previous_access_token_keys",
           "type": "text",
           "primaryKey": false,
           "notNull": false,
@@ -550,6 +550,13 @@
         },
         "openid4vp_version": {
           "name": "openid4vp_version",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "response_encryption_key": {
+          "name": "response_encryption_key",
           "type": "text",
           "primaryKey": false,
           "notNull": false,

@@ -18,17 +18,15 @@ import type {
   VerifiedOpenId4VcCredentialHolderBinding,
 } from '../../shared'
 import { OpenId4VcIssuanceSessionState } from '../OpenId4VcIssuanceSessionState'
-import type { OpenId4VciVersion } from '../OpenId4VcIssuerServiceOptions'
+import type { OpenId4VcDpopRequirement, OpenId4VciVersion } from '../OpenId4VcIssuerServiceOptions'
 
 export type OpenId4VcIssuanceSessionRecordTags = RecordTags<OpenId4VcIssuanceSessionRecord>
 
 export interface OpenId4VcIssuanceSessionDpop {
   /**
-   * Whether dpop is required. Can be set to false to override the
-   * global config
+   * Controls when DPoP is required for the issuance session.
    */
-  required: boolean
-
+  required: OpenId4VcDpopRequirement
   /**
    * JWK thumbprint of the dpop key. This is mostly used when a dpop key is bound
    * to the issuance session before the access token is created (which contains the dpop key)
@@ -183,6 +181,14 @@ export interface OpenId4VcIssuanceSessionChainedIdentity {
 
 export interface OpenId4VcIssuanceSessionChainedIdentityDpop {
   keyId: string
+  /**
+   * The public key of `keyId`, so it isn't read for every DPoP proof. Not set on sessions created before it was added.
+   */
+  publicJwk?: Kms.KmsJwkPublicAsymmetric
+  /**
+   * The kms backend that holds `keyId`.
+   */
+  kmsBackend?: string
   alg: Kms.KnownJwaSignatureAlgorithm
   nonce?: string
   /**

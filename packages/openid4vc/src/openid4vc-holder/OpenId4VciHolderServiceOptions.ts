@@ -19,6 +19,11 @@ import type {
 import { OpenId4VciCredentialFormatProfile } from '../shared/models/OpenId4VciCredentialFormatProfile'
 import type { OpenId4VciNotificationEvent } from '../shared/models/OpenId4VciNotificationEvent'
 
+/**
+ * A kms key id, or the key id with the kms backend that holds it.
+ */
+export type OpenId4VciKmsKeyIdMappingValue = string | { kmsKeyId: string; kmsBackend?: string }
+
 export { OpenId4VciAuthorizationFlow }
 
 export type OpenId4VciSupportedCredentialFormats =
@@ -90,9 +95,9 @@ export interface OpenId4VciDeferredCredentialResponse {
   /**
    * Mapping from JWK thumbprint values to KMS key ids that were submitted in the credential request.
    * These should be used when retrieving the deferred credentials, to store the associated kms key id
-   * for each received credential.
+   * for each received credential. The value includes the kms backend when the key had one.
    */
-  jwkThumbprintKmsKeyIdMapping?: Record<string, string>
+  jwkThumbprintKmsKeyIdMapping?: Record<string, OpenId4VciKmsKeyIdMappingValue>
 
   /**
    * The `credentialResponseEncryption` value of the credential request. Pass it on when retrieving the
@@ -197,6 +202,12 @@ export interface OpenId4VcAuthorizationCodeTokenRequestOptions {
    * so the key bound to the wallet attestation must be in the wallet.
    */
   walletAttestationJwt?: string
+
+  /**
+   * The key of the wallet attestation `cnf.jwk`, from `PublicJwk.fromKmsKey`, to sign its proof of possession with.
+   * Without it, the `kid` of the `cnf.jwk` must be the KMS key id.
+   */
+  walletAttestationKey?: Kms.PublicJwk
 }
 
 // TODO: support wallet attestation for pre-auth flow
@@ -219,6 +230,12 @@ export interface OpenId4VciPreAuthorizedTokenRequestOptions {
    * so the key bound to the wallet attestation must be in the wallet.
    */
   walletAttestationJwt?: string
+
+  /**
+   * The key of the wallet attestation `cnf.jwk`, from `PublicJwk.fromKmsKey`, to sign its proof of possession with.
+   * Without it, the `kid` of the `cnf.jwk` must be the KMS key id.
+   */
+  walletAttestationKey?: Kms.PublicJwk
 }
 
 export type OpenId4VciTokenRequestOptions =
@@ -257,6 +274,12 @@ export type OpenId4VciTokenRefreshOptions = {
    * so the key bound to the wallet attestation must be in the wallet.
    */
   walletAttestationJwt?: string
+
+  /**
+   * The key of the wallet attestation `cnf.jwk`, from `PublicJwk.fromKmsKey`, to sign its proof of possession with.
+   * Without it, the `kid` of the `cnf.jwk` must be the KMS key id.
+   */
+  walletAttestationKey?: Kms.PublicJwk
 }
 
 export interface OpenId4VciRetrieveAuthorizationCodeUsingPresentationOptions {
@@ -272,6 +295,12 @@ export interface OpenId4VciRetrieveAuthorizationCodeUsingPresentationOptions {
    * so the key bound to the wallet attestation must be in the wallet.
    */
   walletAttestationJwt?: string
+
+  /**
+   * The key of the wallet attestation `cnf.jwk`, from `PublicJwk.fromKmsKey`, to sign its proof of possession with.
+   * Without it, the `kid` of the `cnf.jwk` must be the KMS key id.
+   */
+  walletAttestationKey?: Kms.PublicJwk
 
   /**
    * auth session returned at an earlier call to the authorization challenge endpoint
@@ -364,7 +393,7 @@ export interface OpenId4VciDeferredCredentialRequestOptions {
    * These were returned in the deferred credential return value in case JWKs were used in the proof
    * of possession of the credential request
    */
-  jwkThumbprintKmsKeyIdMapping?: Record<string, string>
+  jwkThumbprintKmsKeyIdMapping?: Record<string, OpenId4VciKmsKeyIdMappingValue>
 
   /**
    * Whether to request an encrypted deferred credential response, see the `credentialResponseEncryption`
@@ -388,6 +417,12 @@ export interface OpenId4VciAuthCodeFlowOptions {
    * so the key bound to the wallet attestation must be in the wallet.
    */
   walletAttestationJwt?: string
+
+  /**
+   * The key of the wallet attestation `cnf.jwk`, from `PublicJwk.fromKmsKey`, to sign its proof of possession with.
+   * Without it, the `kid` of the `cnf.jwk` must be the KMS key id.
+   */
+  walletAttestationKey?: Kms.PublicJwk
 
   redirectUri: string
   scope?: string[]

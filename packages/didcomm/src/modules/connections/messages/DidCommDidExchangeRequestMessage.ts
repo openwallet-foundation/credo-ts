@@ -3,6 +3,7 @@ import { IsOptional, IsString, ValidateNested } from 'class-validator'
 
 import { DidCommMessage } from '../../../DidCommMessage'
 import { DidCommAttachment } from '../../../decorators/attachment/DidCommAttachment'
+import type { DidCommVersion } from '../../../util/didcommVersion'
 import { IsValidMessageType, parseMessageType } from '../../../util/messageType'
 
 export interface DidCommDidExchangeRequestMessageOptions {
@@ -20,6 +21,8 @@ export interface DidCommDidExchangeRequestMessageOptions {
  * @see https://github.com/hyperledger/aries-rfcs/blob/main/features/0023-did-exchange/README.md#1-exchange-request
  */
 export class DidCommDidExchangeRequestMessage extends DidCommMessage {
+  public readonly supportedDidCommVersions: DidCommVersion[] = ['v1']
+
   /**
    * Create new DidExchangeRequestMessage instance.
    * @param options

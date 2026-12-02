@@ -1,5 +1,5 @@
 {
-  "id": "ae804529-2b08-4afe-9dbe-d19a6c4c01cf",
+  "id": "22b9fb56-da0a-46c9-9877-4b23429f0ccc",
   "prevId": "c7d38224-f7da-4b37-aaef-751a0f4d81de",
   "version": "7",
   "dialect": "postgresql",
@@ -132,18 +132,6 @@
         "transactions": {
           "name": "transactions",
           "type": "jsonb",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "notifications": {
-          "name": "notifications",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "notification_ids": {
-          "name": "notification_ids",
-          "type": "text[]",
           "primaryKey": false,
           "notNull": false
         },
@@ -280,9 +268,21 @@
           "primaryKey": false,
           "notNull": false
         },
+        "access_token_key": {
+          "name": "access_token_key",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": false
+        },
         "access_token_signer_kms_backend": {
           "name": "access_token_signer_kms_backend",
           "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "previous_access_token_keys": {
+          "name": "previous_access_token_keys",
+          "type": "jsonb",
           "primaryKey": false,
           "notNull": false
         },
@@ -492,6 +492,12 @@
         "openid4vp_version": {
           "name": "openid4vp_version",
           "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "response_encryption_key": {
+          "name": "response_encryption_key",
+          "type": "jsonb",
           "primaryKey": false,
           "notNull": false
         },

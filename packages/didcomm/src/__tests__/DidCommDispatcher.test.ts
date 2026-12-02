@@ -10,12 +10,23 @@ import { DidCommEventTypes } from '../DidCommEvents'
 import { DidCommMessage } from '../DidCommMessage'
 import { DidCommMessageHandlerRegistry } from '../DidCommMessageHandlerRegistry'
 import { DidCommMessageSender } from '../DidCommMessageSender'
+import { DidCommModuleConfig } from '../DidCommModuleConfig'
+import type { DidCommTransportService } from '../DidCommTransportService'
+import { ReturnRouteTypes } from '../decorators/transport/TransportDecorator'
+import { DidCommEnvelopeRegistry, type DidCommV1Envelope, type DidCommV2Envelope } from '../envelope'
 import { DidCommProblemReportError } from '../errors'
 import { getOutboundDidCommMessageContext } from '../getDidCommOutboundMessageContext'
 import { DidCommProblemReportMessage, DidCommProblemReportV2Message } from '../messages'
 import { DidCommInboundMessageContext, DidCommProblemReportReason } from '../models'
 import type { DidCommConnectionRecord } from '../modules/connections'
+import { DidCommTrustPingMessageHandler } from '../modules/connections/handlers'
+import { DidCommTrustPingV2Message } from '../modules/connections/messages'
+import { DidCommDidExchangeRole, DidCommDidExchangeState } from '../modules/connections/models'
+import type { DidCommConnectionService, DidCommTrustPingService } from '../modules/connections/services'
+import type { DidCommDocumentService } from '../services/DidCommDocumentService'
+import type { DidCommVersion } from '../util/didcommVersion'
 import { parseMessageType } from '../util/messageType'
+import { DummyTransportSession } from './stubs'
 
 vi.mock('../DidCommMessageSender')
 
@@ -30,6 +41,14 @@ class CustomProtocolMessage extends DidCommMessage {
       this.id = options.id ?? this.generateId()
     }
   }
+}
+
+class V1OnlyMessage extends CustomProtocolMessage {
+  public readonly supportedDidCommVersions: DidCommVersion[] = ['v1']
+}
+
+class V2OnlyMessage extends CustomProtocolMessage {
+  public readonly supportedDidCommVersions: DidCommVersion[] = ['v2']
 }
 
 class CustomProtocolProblemReportMessage extends DidCommProblemReportMessage {
@@ -82,6 +101,34 @@ describe('DidCommDispatcher', () => {
       await expect(dispatcher.dispatch(inboundMessageContext)).rejects.toThrow(
         'Error handling message 55170d10-b91f-4df2-9dcd-6deb4e806c1b with type https://didcomm.org/fake-protocol/1.5/message. The message type is not supported'
       )
+    })
+
+    it('logs a message that fails handling as a warning, without the message', async () => {
+      const messageHandlerRegistry = new DidCommMessageHandlerRegistry()
+      const dispatcher = new DidCommDispatcher(
+        new MessageSenderMock(),
+        eventEmitter,
+        messageHandlerRegistry,
+        agentConfig.logger
+      )
+      const inboundMessageContext = new DidCommInboundMessageContext(new CustomProtocolMessage({}), { agentContext })
+      const error = new Error('handler failed')
+      messageHandlerRegistry.registerMessageHandler({
+        supportedMessages: [CustomProtocolMessage],
+        handle: vi.fn().mockRejectedValue(error),
+      })
+      const warn = vi.spyOn(agentConfig.logger, 'warn')
+      const logError = vi.spyOn(agentConfig.logger, 'error')
+
+      await expect(dispatcher.dispatch(inboundMessageContext)).rejects.toThrow(error)
+
+      expect(warn).toHaveBeenCalledWith(
+        'Error handling message with type https://didcomm.org/fake-protocol/1.5/message',
+        expect.objectContaining({ error, messageId: inboundMessageContext.message.id })
+      )
+      // The message itself is only logged at debug
+      expect(warn.mock.calls[0][1]).not.toHaveProperty('message')
+      expect(logError).not.toHaveBeenCalled()
     })
 
     it.each([
@@ -218,6 +265,151 @@ describe('DidCommDispatcher', () => {
 
         expect(problemReport).toBe(error.problemReport)
         expect(problemReport.thread?.threadId).toBe('thread-1')
+      })
+    })
+
+    describe('a message type that supports one DIDComm version', () => {
+      const dispatchMessage = (
+        message: DidCommMessage,
+        context: { connection?: DidCommConnectionRecord; didcommVersion?: DidCommVersion }
+      ) => {
+        const messageSenderMock = new MessageSenderMock()
+        const messageHandlerRegistry = new DidCommMessageHandlerRegistry()
+        const handle = vi.fn()
+        messageHandlerRegistry.registerMessageHandler({ supportedMessages: [CustomProtocolMessage], handle })
+        const dispatcher = new DidCommDispatcher(
+          messageSenderMock,
+          eventEmitter,
+          messageHandlerRegistry,
+          agentConfig.logger
+        )
+        const dispatched = dispatcher.dispatch(new DidCommInboundMessageContext(message, { agentContext, ...context }))
+        return { dispatched, handle, sendMessage: vi.mocked(messageSenderMock.sendMessage) }
+      }
+
+      it.each([
+        ['a v1 message on a v1 connection', V1OnlyMessage, 'v1', 'v1'],
+        ['a v2 message on a v2 connection', V2OnlyMessage, 'v2', 'v2'],
+        ['a v1 message without an envelope on a v1 connection', V1OnlyMessage, 'v1', undefined],
+        ['a v1 message without a connection', V1OnlyMessage, undefined, 'v1'],
+      ] as const)('handles %s', async (_, Message, connectionVersion, didcommVersion) => {
+        const connection = connectionVersion && getMockConnection({ didcommVersion: connectionVersion })
+        const { dispatched, handle } = dispatchMessage(new Message({}), { connection, didcommVersion })
+
+        await dispatched
+        expect(handle).toHaveBeenCalledTimes(1)
+      })
+
+      it.each([
+        ['a v1 message on a v2 connection', V1OnlyMessage, 'v2', 'v2'],
+        ['a v1 message without an envelope on a v2 connection', V1OnlyMessage, 'v2', undefined],
+        ['a v1 message in a v2 envelope on a v1 connection', V1OnlyMessage, 'v1', 'v2'],
+        ['a v2 message on a v1 connection', V2OnlyMessage, 'v1', 'v1'],
+        ['a v2 message in a v1 envelope on a v2 connection', V2OnlyMessage, 'v2', 'v1'],
+      ] as const)(
+        'answers %s with a problem report and does not handle it',
+        async (_, Message, connectionVersion, didcommVersion) => {
+          const connection = getMockConnection({ didcommVersion: connectionVersion })
+          const { dispatched, handle, sendMessage } = dispatchMessage(new Message({}), { connection, didcommVersion })
+
+          await dispatched
+          expect(handle).not.toHaveBeenCalled()
+          expect(sendMessage).toHaveBeenCalledTimes(1)
+          // A v1 envelope gets a notification 1.0 problem report, because the reply can go back in a v1 envelope
+          expect(sendMessage.mock.calls[0][0].message).toBeInstanceOf(
+            connectionVersion === 'v2' && didcommVersion !== 'v1'
+              ? DidCommProblemReportV2Message
+              : DidCommProblemReportMessage
+          )
+        }
+      )
+
+      it.each([
+        ['a v1 message in a v2 envelope', V1OnlyMessage, 'v2'],
+        ['a v2 message in a v1 envelope', V2OnlyMessage, 'v1'],
+      ] as const)('rejects %s without a connection', async (_, Message, didcommVersion) => {
+        const { dispatched, handle, sendMessage } = dispatchMessage(new Message({}), { didcommVersion })
+
+        await expect(dispatched).rejects.toThrow(`The message type is not supported over DIDComm ${didcommVersion}`)
+        expect(handle).not.toHaveBeenCalled()
+        expect(sendMessage).not.toHaveBeenCalled()
+      })
+
+      it('does not complete a ResponseSent v1 connection when it rejects a trust ping 2.0', async () => {
+        const messageSenderMock = new MessageSenderMock()
+        const connectionService = { updateState: vi.fn() }
+        const trustPingService = { processPing: vi.fn() }
+        const messageHandlerRegistry = new DidCommMessageHandlerRegistry()
+        messageHandlerRegistry.registerMessageHandler(
+          new DidCommTrustPingMessageHandler(
+            trustPingService as unknown as DidCommTrustPingService,
+            connectionService as unknown as DidCommConnectionService
+          )
+        )
+        const dispatcher = new DidCommDispatcher(
+          messageSenderMock,
+          eventEmitter,
+          messageHandlerRegistry,
+          agentConfig.logger
+        )
+        const connection = getMockConnection({
+          state: DidCommDidExchangeState.ResponseSent,
+          role: DidCommDidExchangeRole.Responder,
+        })
+
+        await dispatcher.dispatch(
+          new DidCommInboundMessageContext(new DidCommTrustPingV2Message({}), { agentContext, connection })
+        )
+
+        expect(connectionService.updateState).not.toHaveBeenCalled()
+        expect(trustPingService.processPing).not.toHaveBeenCalled()
+        expect(messageSenderMock.sendMessage).toHaveBeenCalledTimes(1)
+      })
+
+      it('answers a v2 message in a v1 envelope on a v2 connection over the return route', async () => {
+        const { DidCommMessageSender: RealMessageSender } =
+          await vi.importActual<typeof import('../DidCommMessageSender')>('../DidCommMessageSender')
+        const v1Envelope = { version: 'v1', pack: vi.fn().mockResolvedValue({ protected: 'v1' }) }
+        const v2Envelope = { version: 'v2', supportsPacking: () => true, pack: vi.fn() }
+        const config = new DidCommModuleConfig({ didcommVersions: ['v1', 'v2'] })
+
+        const message = new V2OnlyMessage({})
+        message.setReturnRouting(ReturnRouteTypes.all)
+        const session = new DummyTransportSession('session-1')
+        session.keys = { recipientKeys: [], routingKeys: [], senderKey: null }
+        session.didcommVersion = 'v1'
+        session.inboundMessage = message
+        session.send = vi.fn()
+
+        const dispatcher = new DidCommDispatcher(
+          new RealMessageSender(
+            new DidCommEnvelopeRegistry(
+              v1Envelope as unknown as DidCommV1Envelope,
+              v2Envelope as unknown as DidCommV2Envelope,
+              config
+            ),
+            { findSessionById: () => session } as unknown as DidCommTransportService,
+            config,
+            {} as DidCommDocumentService,
+            eventEmitter
+          ),
+          eventEmitter,
+          new DidCommMessageHandlerRegistry(),
+          agentConfig.logger
+        )
+
+        await dispatcher.dispatch(
+          new DidCommInboundMessageContext(message, {
+            agentContext,
+            connection: getMockConnection({ didcommVersion: 'v2' }),
+            didcommVersion: 'v1',
+            sessionId: session.id,
+          })
+        )
+
+        expect(v1Envelope.pack.mock.calls[0][1]).toBeInstanceOf(DidCommProblemReportMessage)
+        expect(v2Envelope.pack).not.toHaveBeenCalled()
+        expect(session.send).toHaveBeenCalledWith(agentContext, { protected: 'v1' })
       })
     })
 
