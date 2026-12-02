@@ -1,5 +1,5 @@
 import { type AgentContext, CredoError, joinUriParts, type Query, utils } from '@credo-ts/core'
-import type { HttpMethod, Jwk, VerifyAccessTokenRequestReturn } from '@openid4vc/oauth2'
+import type { HttpMethod, VerifyAccessTokenRequestReturn } from '@openid4vc/oauth2'
 import {
   authorizationCodeGrantIdentifier,
   decodeJwt,
@@ -15,10 +15,12 @@ import {
   sendOauth2ErrorResponse,
   sendUnknownServerErrorResponse,
 } from '../../shared/router'
+import { getAccessTokenSigner } from '../../shared/utils'
 import { OpenId4VcIssuanceSessionState } from '../OpenId4VcIssuanceSessionState'
 import type { OpenId4VcIssuerModuleConfig } from '../OpenId4VcIssuerModuleConfig'
 import { OpenId4VcIssuerService } from '../OpenId4VcIssuerService'
 import { OpenId4VcIssuanceSessionRecord, OpenId4VcIssuanceSessionRepository } from '../repository'
+import { getOpenId4VciVersion } from '../util/openId4VciVersion'
 import { getClientAttestationToVerify } from '../util/walletAttestation'
 import type { OpenId4VcIssuanceRequest } from './requestContext'
 
@@ -68,11 +70,11 @@ export function handleTokenRequest(config: OpenId4VcIssuerModuleConfig) {
       switch (grant.grantType) {
         case preAuthorizedCodeGrantIdentifier:
           allowedStates = [OpenId4VcIssuanceSessionState.OfferCreated, OpenId4VcIssuanceSessionState.OfferUriRetrieved]
-          query = { preAuthorizedCode: grant.preAuthorizedCode }
+          query = { issuerId: issuer.issuerId, preAuthorizedCode: grant.preAuthorizedCode }
           break
         case authorizationCodeGrantIdentifier:
           allowedStates = [OpenId4VcIssuanceSessionState.AuthorizationGranted]
-          query = { authorizationCode: grant.code }
+          query = { issuerId: issuer.issuerId, authorizationCode: grant.code }
           break
         case refreshTokenGrantIdentifier:
           allowedStates = [
@@ -94,6 +96,7 @@ export function handleTokenRequest(config: OpenId4VcIssuerModuleConfig) {
             )
           }
           query = {
+            issuerId: issuer.issuerId,
             preAuthorizedCode: parsedRefreshToken.preAuthorizedCode,
             issuerState: parsedRefreshToken.issuerState,
           }
@@ -168,8 +171,8 @@ export function handleTokenRequest(config: OpenId4VcIssuerModuleConfig) {
           dpop: {
             ...dpop,
             allowedSigningAlgs: internalAuthorizationServerMetadata.dpop_signing_alg_values_supported,
-            // First session config, fall back to global config
-            required: issuanceSession.dpop?.required ?? config.dpopRequired,
+            // First session config, fall back to the global token endpoint requirement.
+            required: (issuanceSession.dpop?.required ?? config.dpopRequired) !== false,
           },
           expectedTxCode: issuanceSession.userPin,
           preAuthorizedCodeExpiresAt:
@@ -214,11 +217,9 @@ export function handleTokenRequest(config: OpenId4VcIssuerModuleConfig) {
           dpop: {
             ...dpop,
             allowedSigningAlgs: internalAuthorizationServerMetadata.dpop_signing_alg_values_supported,
-            // NOTE: we don't look at the global config here. As we already checked and
-            // set required to true previously if client attestations were provided or required.
-            required: issuanceSession.dpop?.required,
-
-            // Ensure it matches previously provided jwk thumbprint
+            // A DPoP key supplied during authorization remains bound to the code. Without an early binding,
+            // the token endpoint still enforces the session or global token endpoint requirement.
+            required: (issuanceSession.dpop?.required ?? config.dpopRequired) !== false,
             expectedJwkThumbprint: issuanceSession.dpop?.dpopJkt,
           },
           pkce:
@@ -256,7 +257,9 @@ export function handleTokenRequest(config: OpenId4VcIssuerModuleConfig) {
             ...dpop,
             allowedSigningAlgs: internalAuthorizationServerMetadata.dpop_signing_alg_values_supported,
             // A DPoP-bound refresh token can only be used with a proof for the same key (RFC 9449 §5)
-            required: parsedRefreshToken.dpop !== undefined || (issuanceSession.dpop?.required ?? config.dpopRequired),
+            required:
+              parsedRefreshToken.dpop !== undefined ||
+              (issuanceSession.dpop?.required ?? config.dpopRequired) !== false,
             expectedJwkThumbprint: parsedRefreshToken.dpop?.jwkThumbprint,
           },
           refreshTokenExpiresAt: parsedRefreshToken?.expiresAt,
@@ -336,7 +339,11 @@ export function handleTokenRequest(config: OpenId4VcIssuerModuleConfig) {
         unsavedIssuanceSession = issuanceSession
       }
 
-      const { cNonce, cNonceExpiresInSeconds } = await openId4VcIssuerService.createNonce(agentContext, issuer)
+      // Before draft 15 the token response has a c_nonce, after that a wallet uses the nonce endpoint
+      const nonce =
+        getOpenId4VciVersion(issuanceSession) === 'v1.draft11-14'
+          ? await openId4VcIssuerService.createNonce(agentContext, issuer)
+          : undefined
 
       // for authorization code flow we take the authorization scopes. For pre-auth we don't use scopes (we just
       // use the offered credential configuration ids so a scope is not required)
@@ -362,16 +369,11 @@ export function handleTokenRequest(config: OpenId4VcIssuerModuleConfig) {
         })
       }
 
-      const signerJwk = accessTokenSigningKey
       const accessTokenResponse = await oauth2AuthorizationServer.createAccessTokenResponse({
         audience: issuerMetadata.credentialIssuer.credential_issuer,
         authorizationServer: issuerMetadata.credentialIssuer.credential_issuer,
         expiresInSeconds: config.accessTokenExpiresInSeconds,
-        signer: {
-          method: 'jwk',
-          alg: signerJwk.supportedSignatureAlgorithms[0],
-          publicJwk: signerJwk.toJson() as Jwk,
-        },
+        signer: getAccessTokenSigner(accessTokenSigningKey),
         dpop: tokenDpop,
         scope: scopes?.join(' '),
         clientId: issuanceSession.clientId,
@@ -388,9 +390,8 @@ export function handleTokenRequest(config: OpenId4VcIssuerModuleConfig) {
 
         refreshToken,
 
-        // NOTE: these have been removed in newer drafts. Keeping them in for now
-        cNonce,
-        cNonceExpiresIn: cNonceExpiresInSeconds,
+        cNonce: nonce?.cNonce,
+        cNonceExpiresIn: nonce?.cNonceExpiresInSeconds,
       })
 
       issuanceSession.authorization = {

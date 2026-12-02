@@ -31,7 +31,7 @@ export function configureDeferredCredentialEndpoint(router: Router, config: Open
         issuer,
         unverifiedAccessToken.issuer ? [unverifiedAccessToken.issuer] : true
       )
-      const vcIssuer = openId4VcIssuerService.getIssuer(agentContext)
+      const vcIssuer = openId4VcIssuerService.getIssuer(agentContext, { issuer })
       const resourceServer = openId4VcIssuerService.getResourceServer(agentContext, issuer, issuerMetadata, {
         jwksKid: unverifiedAccessToken.kid,
       })

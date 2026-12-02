@@ -8,6 +8,7 @@ import {
   DidDocumentBuilder,
   type DidDocumentKey,
   DidDocumentRole,
+  type DidDocumentService,
   DidKey,
   DidRepository,
   DidsApi,
@@ -74,6 +75,26 @@ export function toAbsoluteDidUrl(did: string, id: string): string {
 }
 
 /**
+ * The serviceEndpoint entries of a DIDComm service in order of preference, each with its routing key
+ * references. A DIDComm v2.1 service may list several so the sender can fail over between them:
+ * https://identity.foundation/didcomm-messaging/spec/v2.1/#service-endpoint
+ */
+export function getServiceEndpointEntries(
+  service: DidDocumentService
+): Array<{ uri?: string; routingKeys?: string[] }> {
+  // DIDComm v2.1 puts the uri and routingKeys in a serviceEndpoint object, or an array of them. DIDComm v2.0 uses the
+  // same type with a string serviceEndpoint and routingKeys beside it, so it is read like the older DIDComm type below
+  if (service.type === NewDidCommV2Service.type && typeof service.serviceEndpoint !== 'string') {
+    const serviceEndpoint = (service as NewDidCommV2Service).serviceEndpoint
+    return Array.isArray(serviceEndpoint) ? serviceEndpoint : [serviceEndpoint]
+  }
+  const { serviceEndpoint, routingKeys } = service as { serviceEndpoint: unknown; routingKeys?: string[] }
+  const uri =
+    typeof serviceEndpoint === 'string' ? serviceEndpoint : (serviceEndpoint as { uri?: string } | undefined)?.uri
+  return [{ uri, routingKeys }]
+}
+
+/**
  * The DID URL with `did` as its DID when both are forms of one did:peer:4, else unchanged. A stored
  * did:peer:4 document may carry the other form of the DID the peer knows us by, and `from` follows the skid.
  */
@@ -98,10 +119,11 @@ export function findOwnKeyAgreementKey(
       const jwk = getPublicJwkFromVerificationMethod(vm)
       if (!jwk.is(Kms.X25519PublicJwk, Kms.P256PublicJwk, Kms.P384PublicJwk)) continue
       if (sameCurveAs && jwk.JwkClass !== sameCurveAs.JwkClass) continue
-      const kmsKeyId = keys?.find((key) => vm.id.endsWith(key.didDocumentRelativeKeyId))?.kmsKeyId
-      if (!kmsKeyId) continue
+      const key = keys?.find((key) => vm.id.endsWith(key.didDocumentRelativeKeyId))
+      if (!key) continue
 
-      jwk.keyId = kmsKeyId
+      jwk.keyId = key.kmsKeyId
+      jwk.kmsBackend = key.kmsBackend
       return { publicJwk: jwk, didUrl: toAbsoluteDidUrl(didDocument.id, vm.id) }
     } catch {}
   }
@@ -433,12 +455,18 @@ export async function createPeerDidForV2OOB(
   // Map each verification method to its own KMS key ID.
   // #key-1 (Ed25519 auth) → Ed25519 KMS key
   // #key-2 (keyAgreement) → independent keyAgreement KMS key, or Ed25519 fallback (X25519 only)
-  const keyAgreementKmsKeyId = routing.keyAgreementKey
-    ? (routing.keyAgreementKey.keyId ?? routing.keyAgreementKey.legacyKeyId)
-    : (recipientKey.keyId ?? recipientKey.legacyKeyId)
+  const keyAgreementKey = routing.keyAgreementKey ?? recipientKey
   const keys: DidDocumentKey[] = [
-    { didDocumentRelativeKeyId: '#key-1', kmsKeyId: recipientKey.keyId ?? recipientKey.legacyKeyId },
-    { didDocumentRelativeKeyId: '#key-2', kmsKeyId: keyAgreementKmsKeyId },
+    {
+      didDocumentRelativeKeyId: '#key-1',
+      kmsKeyId: recipientKey.keyId ?? recipientKey.legacyKeyId,
+      kmsBackend: recipientKey.kmsBackend,
+    },
+    {
+      didDocumentRelativeKeyId: '#key-2',
+      kmsKeyId: keyAgreementKey.keyId ?? keyAgreementKey.legacyKeyId,
+      kmsBackend: keyAgreementKey.kmsBackend,
+    },
   ]
 
   await assertNoCreatedDidExistsForKeys(agentContext, [recipientKey])
@@ -507,11 +535,12 @@ export function getResolvedDidcommServiceWithSigningKeyId(
 
   // Make sure the key id is set for service keys
   for (const recipientKey of resolvedService.recipientKeys) {
-    const kmsKeyId = inlineServiceKeys?.find(
+    const inlineServiceKey = inlineServiceKeys?.find(
       ({ recipientKeyFingerprint }) => recipientKeyFingerprint === recipientKey.fingerprint
-    )?.kmsKeyId
+    )
 
-    recipientKey.keyId = kmsKeyId ?? recipientKey.legacyKeyId
+    recipientKey.keyId = inlineServiceKey?.kmsKeyId ?? recipientKey.legacyKeyId
+    recipientKey.kmsBackend = inlineServiceKey?.kmsBackend
   }
 
   return resolvedService

@@ -103,12 +103,28 @@ describe('OpenId4Vc request context cache', () => {
     await tenantForUpdate.endSession()
     expect(await fetchIssuerDisplay()).toEqual([{ name: 'After' }])
 
+    // An issuer updated with a lock is served updated at once. Askar and Drizzle lock, the in-memory storage doesn't
+    storageService.updateByIdWithLock = async (agentContext, recordClass, id, updateCallback) => {
+      const record = await updateCallback(await storageService.getById(agentContext, recordClass, id))
+      await storageService.update(agentContext, record)
+      return record
+    }
+    const tenantForLock = await agent.modules.tenants.getTenantAgent({ tenantId })
+    await tenantForLock.dependencyManager
+      .resolve(OpenId4VcIssuerRepository)
+      .updateByIdWithLock(tenantForLock.context, issuer.id, async (record) => {
+        record.display = [{ name: 'Locked' }]
+        return record
+      })
+    await tenantForLock.endSession()
+    expect(await fetchIssuerDisplay()).toEqual([{ name: 'Locked' }])
+
     // A deleted issuer is not found at once
     expect(await fetchIssuerDisplay(issuerToDelete.issuerId)).toBeUndefined()
     const tenantForDelete = await agent.modules.tenants.getTenantAgent({ tenantId })
     await tenantForDelete.dependencyManager
       .resolve(OpenId4VcIssuerRepository)
-      .delete(tenantForDelete.context, issuerToDelete)
+      .deleteById(tenantForDelete.context, issuerToDelete.id)
     await tenantForDelete.endSession()
     expect(await fetchIssuerDisplay(issuerToDelete.issuerId)).toEqual(404)
 

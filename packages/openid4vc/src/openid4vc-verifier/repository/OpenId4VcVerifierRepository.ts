@@ -1,4 +1,4 @@
-import type { AgentContext } from '@credo-ts/core'
+import type { AgentContext, Query } from '@credo-ts/core'
 
 import { EventEmitter, InjectionSymbols, inject, injectable, Repository, type StorageService } from '@credo-ts/core'
 
@@ -40,6 +40,28 @@ export class OpenId4VcVerifierRepository extends Repository<OpenId4VcVerifierRec
   public async delete(agentContext: AgentContext, record: OpenId4VcVerifierRecord) {
     await super.delete(agentContext, record)
     await this.removeFromCache(agentContext, record)
+  }
+
+  public async updateByIdWithLock(
+    agentContext: AgentContext,
+    id: string,
+    updateCallback: (record: OpenId4VcVerifierRecord) => Promise<OpenId4VcVerifierRecord>
+  ) {
+    const record = await super.updateByIdWithLock(agentContext, id, updateCallback)
+    await this.removeFromCache(agentContext, record)
+    return record
+  }
+
+  // The cache key needs the record, which the storage service doesn't return on delete
+  public async deleteById(agentContext: AgentContext, id: string) {
+    await this.delete(agentContext, await this.getById(agentContext, id))
+  }
+
+  /**
+   * Does not clear the request context cache, so a deleted verifier can be served from it until the entry expires.
+   */
+  public deleteByQuery(agentContext: AgentContext, query: Query<OpenId4VcVerifierRecord>) {
+    return super.deleteByQuery(agentContext, query)
   }
 
   private getCacheKey(verifierId: string) {

@@ -1,5 +1,5 @@
-import { AsnParser } from '@peculiar/asn1-schema'
-import { SubjectPublicKeyInfo } from '@peculiar/asn1-x509'
+import { AsnConvert, AsnParser } from '@peculiar/asn1-schema'
+import { Certificate, type Extension, SubjectPublicKeyInfo } from '@peculiar/asn1-x509'
 import * as x509 from '@peculiar/x509'
 import type { AgentContext } from '../../agent'
 import { CredoWebCrypto, CredoWebCryptoKey } from '../../crypto/webcrypto'
@@ -50,19 +50,24 @@ export enum X509ExtendedKeyUsage {
 
 export type X509CertificateOptions = {
   publicJwk: PublicJwk
-  privateKey?: Uint8Array
   x509Certificate: x509.X509Certificate
+  parseOptions?: X509ParseOptions
+  extensions?: X509CertificateExtensions
 }
+
+type X509CertificateExtensions = { asn?: Extension[]; decoded: Map<string, x509.Extension[]> }
 
 export class X509Certificate {
   public publicJwk: PublicJwk
-  public privateKey?: Uint8Array
   private x509Certificate: x509.X509Certificate
+  private parseOptions?: X509ParseOptions
+  private extensionCache: X509CertificateExtensions
 
   private constructor(options: X509CertificateOptions) {
     this.publicJwk = options.publicJwk
-    this.privateKey = options.privateKey
     this.x509Certificate = options.x509Certificate
+    this.parseOptions = options.parseOptions
+    this.extensionCache = options.extensions ?? { decoded: new Map() }
   }
 
   public set keyId(keyId: string) {
@@ -75,6 +80,17 @@ export class X509Certificate {
 
   public get hasKeyId(): boolean {
     return this.publicJwk.hasKeyId
+  }
+
+  /**
+   * The KMS backend that holds the key of `keyId`. Parsed certificates don't have it, as the certificate doesn't contain it.
+   */
+  public set kmsBackend(kmsBackend: string | undefined) {
+    this.publicJwk.kmsBackend = kmsBackend
+  }
+
+  public get kmsBackend(): string | undefined {
+    return this.publicJwk.kmsBackend
   }
 
   public static fromRawCertificate(
@@ -93,25 +109,54 @@ export class X509Certificate {
     return X509Certificate.parseCertificate(certificate, parseOptions)
   }
 
+  /**
+   * A copy with its own `publicJwk`, so setting the key id on the copy leaves this instance as is.
+   */
+  public clone(): X509Certificate {
+    return new X509Certificate({
+      publicJwk: this.publicJwk.clone(),
+      x509Certificate: this.x509Certificate,
+      parseOptions: this.parseOptions,
+      // Shared, so certificates from the parsed certificate cache decode each extension once
+      extensions: this.extensionCache,
+    })
+  }
+
   private static parseCertificate(certificate: x509.X509Certificate, parseOptions?: X509ParseOptions): X509Certificate {
     const spki = AsnParser.parse(certificate.publicKey.rawData, SubjectPublicKeyInfo, { berOptions: parseOptions })
-    const privateKey = certificate.privateKey ? new Uint8Array(certificate.privateKey.rawData) : undefined
 
     const publicJwk = spkiToPublicJwk(spki)
 
     return new X509Certificate({
       publicJwk,
-      privateKey,
       x509Certificate: certificate,
+      parseOptions,
     })
   }
 
+  // Undecoded, as peculiar's `extensions` getter fails for all of them when one doesn't decode
+  private getAsnExtensions() {
+    this.extensionCache.asn ??=
+      AsnParser.parse(this.x509Certificate.rawData, Certificate, { berOptions: this.parseOptions }).tbsCertificate
+        .extensions ?? []
+    return this.extensionCache.asn
+  }
+
   private getMatchingExtensions<T = { critical: boolean }>(objectIdentifier: string): Array<T> | undefined {
-    return this.x509Certificate.extensions.filter((e) => e.type === objectIdentifier) as Array<T> | undefined
+    let decoded = this.extensionCache.decoded.get(objectIdentifier)
+    if (!decoded) {
+      decoded = this.getAsnExtensions()
+        .filter((e) => e.extnID === objectIdentifier)
+        .map((e) => x509.ExtensionFactory.create(AsnConvert.serialize(e), { berOptions: this.parseOptions }))
+      this.extensionCache.decoded.set(objectIdentifier, decoded)
+    }
+
+    return decoded as Array<T>
   }
 
   public get rawCertificate() {
-    return new Uint8Array(this.x509Certificate.rawData)
+    // A copy, as the parsed certificate is shared with clones
+    return new Uint8Array(this.x509Certificate.rawData.slice(0))
   }
 
   public get subjectAlternativeNames() {
@@ -214,6 +259,17 @@ export class X509Certificate {
   }
 
   /**
+   * The first Basic Constraints extension, or `undefined` when the certificate has none.
+   */
+  public get basicConstraints(): { ca: boolean; pathLength?: number } | undefined {
+    return this.getMatchingExtensions<x509.BasicConstraintsExtension>(X509ExtensionIdentifier.BasicConstraints)?.[0]
+  }
+
+  public get extensions(): ReadonlyArray<{ type: string; critical: boolean }> {
+    return this.getAsnExtensions().map((e) => ({ type: e.extnID, critical: e.critical }))
+  }
+
+  /**
    * Get CRL Distribution Points with full structure including URLs, reasons, and CRL issuer.
    * Based on RFC 5280 Section 4.2.1.13
    *
@@ -301,16 +357,16 @@ export class X509Certificate {
   }
 
   public hasExtension(id: X509ExtensionIdentifier | string): boolean {
-    return this.x509Certificate.extensions.some((extension) => extension.type === id)
+    return this.getAsnExtensions().some((extension) => extension.extnID === id)
   }
 
   public isExtensionCritical(id: X509ExtensionIdentifier | string): boolean {
-    const extension = this.getMatchingExtensions(id)
+    const extension = this.extensions.find((e) => e.type === id)
     if (!extension) {
       throw new X509Error(`extension with id '${id}' is not found`)
     }
 
-    return !!extension[0].critical
+    return extension.critical
   }
 
   public static async create(options: X509CreateCertificateOptions, webCrypto: CredoWebCrypto) {
@@ -369,6 +425,7 @@ export class X509Certificate {
 
       const certificateInstance = X509Certificate.parseCertificate(certificate)
       if (subjectPublicKey.hasKeyId) certificateInstance.publicJwk.keyId = subjectPublicKey.keyId
+      certificateInstance.kmsBackend = subjectPublicKey.kmsBackend
       return certificateInstance
     }
 
@@ -394,6 +451,7 @@ export class X509Certificate {
 
     const certificateInstance = X509Certificate.parseCertificate(certificate)
     if (subjectPublicKey.hasKeyId) certificateInstance.publicJwk.keyId = subjectPublicKey.keyId
+    certificateInstance.kmsBackend = subjectPublicKey.kmsBackend
     return certificateInstance
   }
 
@@ -436,19 +494,7 @@ export class X509Certificate {
     },
     webCrypto: CredoWebCrypto
   ) {
-    let publicCryptoKey: CredoWebCryptoKey | undefined
-    if (publicJwk) {
-      const cryptoKeyAlgorithm = publicJwkToCryptoKeyAlgorithm(publicJwk, {
-        alg: publicJwk.kty === 'RSA' ? x509SignatureAlgorithmToJwa(this.x509Certificate.signatureAlgorithm) : undefined,
-      })
-
-      publicCryptoKey = new CredoWebCryptoKey(publicJwk, cryptoKeyAlgorithm, true, 'public', ['verify'])
-    }
-
-    // We use the library to validate the signature, but the date is manually verified
-    const isSignatureValid = skipSignatureVerification
-      ? true
-      : await this.x509Certificate.verify({ signatureOnly: true, publicKey: publicCryptoKey }, webCrypto)
+    const isSignatureValid = skipSignatureVerification ? true : await this.verifySignature(publicJwk, webCrypto)
     const time = verificationDate.getTime()
 
     const isNotBeforeValid = this.x509Certificate.notBefore.getTime() <= time
@@ -465,6 +511,36 @@ export class X509Certificate {
     if (!isNotAfterValid) {
       throw new X509Error(`Certificate: '${this.x509Certificate.subject}' used after it is allowed`)
     }
+  }
+
+  /**
+   * Whether the issuer name and the key identifier in the authority key identifier of this certificate
+   * point to `candidate`. Chain validation uses this to skip candidates before it verifies the signature.
+   */
+  public isPossiblyIssuedBy(candidate: X509Certificate): boolean {
+    if (candidate.subject !== this.issuer) return false
+
+    const authorityKeyId = this.authorityKeyIdentifier
+    const subjectKeyId = candidate.subjectKeyIdentifier
+
+    return !authorityKeyId || !subjectKeyId || authorityKeyId === subjectKeyId
+  }
+
+  /**
+   * Whether the signature on this certificate was made by `publicJwk`, or by its own key when omitted.
+   */
+  public async verifySignature(publicJwk: PublicJwk | undefined, webCrypto: CredoWebCrypto): Promise<boolean> {
+    let publicCryptoKey: CredoWebCryptoKey | undefined
+    if (publicJwk) {
+      const cryptoKeyAlgorithm = publicJwkToCryptoKeyAlgorithm(publicJwk, {
+        alg: publicJwk.kty === 'RSA' ? x509SignatureAlgorithmToJwa(this.x509Certificate.signatureAlgorithm) : undefined,
+      })
+
+      publicCryptoKey = new CredoWebCryptoKey(publicJwk, cryptoKeyAlgorithm, true, 'public', ['verify'])
+    }
+
+    // We use the library to validate the signature, but the date is manually verified
+    return await this.x509Certificate.verify({ signatureOnly: true, publicKey: publicCryptoKey }, webCrypto)
   }
 
   /**
@@ -488,8 +564,9 @@ export class X509Certificate {
       subject: this.x509Certificate.subject,
       serialNumber: this.x509Certificate.serialNumber,
       pem: this.x509Certificate.toString(),
-      notBefore: this.x509Certificate.notBefore,
-      notAfter: this.x509Certificate.notAfter,
+      // Copies, as the parsed certificate is shared with clones
+      notBefore: new Date(this.x509Certificate.notBefore),
+      notAfter: new Date(this.x509Certificate.notAfter),
     }
   }
 

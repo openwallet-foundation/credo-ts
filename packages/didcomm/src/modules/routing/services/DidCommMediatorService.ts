@@ -24,13 +24,12 @@ import {
 } from '@credo-ts/core'
 import { DidCommMessageSender } from '../../../DidCommMessageSender'
 import { DidCommModuleConfig } from '../../../DidCommModuleConfig'
-import { DidCommTransportService } from '../../../DidCommTransportService'
-import { MessageSendingError } from '../../../errors'
 import type { DidCommInboundMessageContext } from '../../../models'
+import type { DidCommEncryptedMessage } from '../../../types'
 import type { DidCommConnectionRecord } from '../../connections/repository'
 import { DidCommConnectionMetadataKeys } from '../../connections/repository/DidCommConnectionMetadataTypes'
 import { DidCommConnectionService } from '../../connections/services'
-import { DidCommMessagePickupApi, DidCommMessagePickupSessionService } from '../../message-pickup'
+import { DidCommMessagePickupApi } from '../../message-pickup'
 import { DidCommMessagePickupSessionRole } from '../../message-pickup/DidCommMessagePickupSession'
 import { DidCommMediatorModuleConfig } from '../DidCommMediatorModuleConfig'
 import { DidCommMessageForwardingStrategy } from '../DidCommMessageForwardingStrategy'
@@ -58,7 +57,7 @@ import {
   KeylistUpdateActionV2,
   KeylistUpdateResultV2,
 } from '../protocol/v2/messages'
-import { DidCommMediatorRoutingRecord } from '../repository'
+import { DidCommMediatorRoutingRecord, type DidCommMediatorRoutingRecordRoutingKey } from '../repository'
 import { DidCommMediationRecord } from '../repository/DidCommMediationRecord'
 import { DidCommMediationRepository } from '../repository/DidCommMediationRepository'
 import { DidCommMediatorRoutingRepository } from '../repository/DidCommMediatorRoutingRepository'
@@ -185,31 +184,38 @@ export class DidCommMediatorService {
     const messagePickupApi = agentContext.resolve(DidCommMessagePickupApi)
 
     let recipientDid: string
-    let encryptedMessage: import('../../../types').DidCommEncryptedMessage
+    let encryptedMessages: DidCommEncryptedMessage[]
     let mediationRecord: DidCommMediationRecord | null
 
     if (message instanceof DidCommForwardV2Message) {
       if (!message.next) {
         throw new CredoError('Invalid v2 Forward: Missing required attribute "next"')
       }
-      const attachment = message.getMessage()
-      if (!attachment) {
+      encryptedMessages = message.getMessages()
+      if (encryptedMessages.length === 0) {
         throw new CredoError('Invalid v2 Forward: Missing or empty attachment')
       }
-      encryptedMessage = attachment
-      // v2 `next` is always a DID; canonicalize did:peer:4 long→short so it matches keylist entries
-      recipientDid = getDidPeer4ShortFormForEquivalence(message.next) ?? message.next
+      // `next` is a DID, or a key of the recipient on the last hop, while the keylist holds canonical
+      // (did:peer:4 short form) DIDs: https://identity.foundation/didcomm-messaging/spec/v2.1/#routing-protocol-20
+      const nextDid = message.next.split('#')[0]
+      recipientDid = getDidPeer4ShortFormForEquivalence(nextDid) ?? nextDid
       mediationRecord = await this.mediationRepository.findSingleByRecipientDid(agentContext, recipientDid)
+      if (!mediationRecord && isDidKey(nextDid)) {
+        mediationRecord = await this.mediationRepository.findSingleByRecipientKey(agentContext, didKeyToVerkey(nextDid))
+      }
     } else {
       if (!message.to) {
         throw new CredoError('Invalid v1 Forward: Missing required attribute "to"')
       }
-      encryptedMessage = message.message
+      encryptedMessages = [message.message]
       const rawDid = message.to.startsWith('did:') ? message.to : verkeyToDidKey(message.to)
       recipientDid = getDidPeer4ShortFormForEquivalence(rawDid) ?? rawDid
       // A v1 client registers the key, a v2 client registers its did:key. Both indexes are read, so a
       // key one mediatee holds in each index does not route the traffic of the other one.
-      const byKey = await this.mediationRepository.findSingleByRecipientKey(agentContext, message.to)
+      const byKey = await this.mediationRepository.findSingleByRecipientKey(
+        agentContext,
+        isDidKey(message.to) ? didKeyToVerkey(message.to) : message.to
+      )
       const byDid = await this.mediationRepository.findSingleByRecipientDid(agentContext, recipientDid)
       if (byKey && byDid && byKey.id !== byDid.id) {
         throw new CredoError(`Forward recipient '${message.to}' is registered by two mediation records`)
@@ -218,7 +224,7 @@ export class DidCommMediatorService {
     }
 
     if (!mediationRecord) {
-      throw new RecordNotFoundError(`MediationRecord: no record found for forward message recipient`, {
+      throw new RecordNotFoundError(`No record found for forward recipient '${recipientDid}'`, {
         recordType: DidCommMediationRecord.type,
       })
     }
@@ -234,18 +240,24 @@ export class DidCommMediatorService {
 
     switch (messageForwardingStrategy) {
       case DidCommMessageForwardingStrategy.QueueOnly:
-        await messagePickupApi.queueMessage({
-          connectionId: mediationRecord.connectionId,
-          recipientDids: [recipientDid],
-          message: encryptedMessage,
-        })
+        for (const encryptedMessage of encryptedMessages) {
+          await messagePickupApi.queueMessage({
+            connectionId: mediationRecord.connectionId,
+            recipientDids: [recipientDid],
+            message: encryptedMessage,
+          })
+        }
         break
       case DidCommMessageForwardingStrategy.QueueAndLiveModeDelivery: {
-        await messagePickupApi.queueMessage({
-          connectionId: mediationRecord.connectionId,
-          recipientDids: [recipientDid],
-          message: encryptedMessage,
-        })
+        const messageIds: string[] = []
+        for (const encryptedMessage of encryptedMessages) {
+          const { messageId } = await messagePickupApi.queueMessage({
+            connectionId: mediationRecord.connectionId,
+            recipientDids: [recipientDid],
+            message: encryptedMessage,
+          })
+          messageIds.push(messageId)
+        }
         const session = await messagePickupApi.getLiveModeSession({
           connectionId: mediationRecord.connectionId,
           role: DidCommMessagePickupSessionRole.MessageHolder,
@@ -255,42 +267,36 @@ export class DidCommMediatorService {
             await messagePickupApi.deliverMessagesFromQueue({
               pickupSessionId: session.id,
               recipientDid,
+              messageIds,
             })
           } catch (error) {
-            const sessionService = agentContext.dependencyManager.resolve(DidCommMessagePickupSessionService)
-            const endSession =
-              error instanceof MessageSendingError &&
-              sessionService.getLiveSession(agentContext, session.id) !== undefined
-            this.logger.warn(
-              `Live mode delivery failed for connection '${mediationRecord.connectionId}'${endSession ? ', ending its live mode session' : ''}`,
-              { error: error.message }
-            )
-            if (endSession) {
-              sessionService.removeLiveSession(agentContext, { connectionId: mediationRecord.connectionId })
-              // a Credo recipient only restarts pickup when its socket closes
-              try {
-                await agentContext.dependencyManager
-                  .resolve(DidCommTransportService)
-                  .findSessionById(session.transportSessionId)
-                  ?.close()
-              } catch (closeError) {
-                this.logger.warn(
-                  `Unable to close the transport session of connection '${mediationRecord.connectionId}'`,
-                  { error: closeError.message }
-                )
-              }
-            }
+            this.logger.warn(`Live mode delivery failed for connection '${mediationRecord.connectionId}'`, {
+              error: error.message,
+            })
           }
         }
         break
       }
       case DidCommMessageForwardingStrategy.DirectDelivery: {
         const messageSender = agentContext.dependencyManager.resolve(DidCommMessageSender)
-        await messageSender.sendPackage(agentContext, {
-          connection,
-          recipientKey: recipientDid,
-          encryptedMessage,
-        })
+        // The attachments are independent messages and there is no queue, so one failed send must not drop the rest
+        const errors: Error[] = []
+        for (const encryptedMessage of encryptedMessages) {
+          try {
+            await messageSender.sendPackage(agentContext, {
+              connection,
+              recipientKey: recipientDid,
+              encryptedMessage,
+            })
+          } catch (error) {
+            errors.push(error)
+          }
+        }
+        if (errors.length > 0) {
+          throw new CredoError(
+            `Unable to deliver ${errors.length} of ${encryptedMessages.length} forwarded messages to connection '${connection.id}': ${errors.map((error) => error.message).join('; ')}`
+          )
+        }
       }
     }
   }
@@ -503,9 +509,13 @@ export class DidCommMediatorService {
       let result = KeylistUpdateResultV2.NoChange
       const canonicalRecipientDid = getDidPeer4ShortFormForEquivalence(update.recipientDid) ?? update.recipientDid
       if (update.action === KeylistUpdateActionV2.add) {
+        // A Coordinate Mediation 1.0 mediatee registers only Ed25519 keys, so `recipientKeys` cannot hold another key type
+        const didKeyPublicJwk = isDidKey(canonicalRecipientDid)
+          ? DidKey.fromDid(canonicalRecipientDid).publicJwk
+          : undefined
         const taken = await this.isRegisteredToAnotherMediatee(messageContext.agentContext, mediationRecord, {
           did: canonicalRecipientDid,
-          key: isDidKey(canonicalRecipientDid) ? didKeyToVerkey(canonicalRecipientDid) : undefined,
+          key: didKeyPublicJwk?.is(Kms.Ed25519PublicJwk) ? didKeyToVerkey(canonicalRecipientDid) : undefined,
         })
         if (taken) {
           result = KeylistUpdateResultV2.ClientError
@@ -607,6 +617,7 @@ export class DidCommMediatorService {
         {
           routingKeyFingerprint: publicJwk.fingerprint,
           kmsKeyId: routingKey.keyId,
+          kmsBackend: routingKey.backend,
         },
         // DIDComm v2 forwards encrypt to an X25519 key, which the KMS does not derive from the Ed25519 key
         ...(didcommConfig.isSupported('v2') ? [await this.createV2RoutingKey(agentContext)] : []),
@@ -632,9 +643,9 @@ export class DidCommMediatorService {
       if (error instanceof RecordDuplicateError) {
         // the record already exists, which is our intended end state
         // we can ignore this error and fetch the existing record
-        for (const { keyId } of routingRecord.routingKeysWithKeyId) {
+        for (const { keyId, kmsBackend } of routingRecord.routingKeysWithKeyId) {
           try {
-            await kms.deleteKey({ keyId })
+            await kms.deleteKey({ keyId, backend: kmsBackend })
           } catch (error) {
             this.logger.warn(`Unable to delete unused mediator routing key '${keyId}'`, { error })
           }
@@ -675,7 +686,7 @@ export class DidCommMediatorService {
       })
     } catch (error) {
       if (!(error instanceof V2RoutingKeyAlreadyStoredError)) {
-        await this.deleteUnusedRoutingKey(agentContext, v2RoutingKey.kmsKeyId)
+        await this.deleteUnusedRoutingKey(agentContext, v2RoutingKey)
         throw error
       }
     }
@@ -684,7 +695,7 @@ export class DidCommMediatorService {
     const storedRecord = await this.mediatorRoutingRepository.getById(agentContext, routingRecord.id)
     const storedV2RoutingKeys = this.getV2RoutingKeys(storedRecord)
     if (!storedV2RoutingKeys.some((routingKey) => routingKey.keyId === v2RoutingKey.kmsKeyId)) {
-      await this.deleteUnusedRoutingKey(agentContext, v2RoutingKey.kmsKeyId)
+      await this.deleteUnusedRoutingKey(agentContext, v2RoutingKey)
     }
     if (storedV2RoutingKeys.length > 1) {
       this.logger.warn('Mediator routing record has more than one X25519 routing key, DIDComm v2 uses the first one')
@@ -697,22 +708,24 @@ export class DidCommMediatorService {
     return routingRecord.routingKeysWithKeyId.filter((routingKey) => routingKey.is(Kms.X25519PublicJwk))
   }
 
-  private async deleteUnusedRoutingKey(agentContext: AgentContext, keyId: string): Promise<void> {
+  private async deleteUnusedRoutingKey(
+    agentContext: AgentContext,
+    { kmsKeyId, kmsBackend }: DidCommMediatorRoutingRecordRoutingKey
+  ): Promise<void> {
     try {
-      await agentContext.resolve(Kms.KeyManagementApi).deleteKey({ keyId })
+      await agentContext.resolve(Kms.KeyManagementApi).deleteKey({ keyId: kmsKeyId, backend: kmsBackend })
     } catch (error) {
-      this.logger.warn(`Unable to delete unused mediator routing key '${keyId}'`, { error })
+      this.logger.warn(`Unable to delete unused mediator routing key '${kmsKeyId}'`, { error })
     }
   }
 
-  private async createV2RoutingKey(
-    agentContext: AgentContext
-  ): Promise<{ routingKeyFingerprint: string; kmsKeyId: string }> {
+  private async createV2RoutingKey(agentContext: AgentContext): Promise<DidCommMediatorRoutingRecordRoutingKey> {
     const kms = agentContext.resolve(Kms.KeyManagementApi)
     const routingKey = await kms.createKey({ type: { kty: 'OKP', crv: 'X25519' } })
     return {
       routingKeyFingerprint: Kms.PublicJwk.fromPublicJwk(routingKey.publicJwk).fingerprint,
       kmsKeyId: routingKey.keyId,
+      kmsBackend: routingKey.backend,
     }
   }
 

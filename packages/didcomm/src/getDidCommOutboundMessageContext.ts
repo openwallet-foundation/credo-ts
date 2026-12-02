@@ -1,5 +1,5 @@
 import type { AgentContext, BaseRecordAny, ResolvedDidCommService } from '@credo-ts/core'
-import { CredoError, Kms } from '@credo-ts/core'
+import { CredoError, getDidDocumentKeyForVerificationMethod, Kms, RecordNotFoundError } from '@credo-ts/core'
 import type { DidCommMessage } from './DidCommMessage'
 import { DidCommModuleConfig } from './DidCommModuleConfig'
 import { ServiceDecorator } from './decorators/service/ServiceDecorator'
@@ -17,6 +17,7 @@ import {
 import { DidCommOutOfBandRecordMetadataKeys } from './modules/oob/repository/outOfBandRecordMetadataTypes'
 import { DidCommRoutingService } from './modules/routing'
 import { DidCommMessageRepository, DidCommMessageRole } from './repository'
+import { DidCommDocumentService } from './services/DidCommDocumentService'
 import type { DidCommV2KeyAgreementJwk } from './v2/types'
 
 /**
@@ -128,6 +129,9 @@ export async function getConnectionlessOutboundMessageContext(
   await addExchangeDataToMessage(agentContext, { message, ourService, outOfBandRecord, associatedRecord })
 
   const senderKey = ourService.recipientKeys[0]
+  if (!senderKey.hasKeyId) {
+    await setSenderKeyId(agentContext, senderKey, outOfBandRecord)
+  }
   const senderKeySkid = toKeyAgreementDidUrl(senderKey)
 
   return new DidCommOutboundMessageContext(message, {
@@ -140,6 +144,62 @@ export async function getConnectionlessOutboundMessageContext(
       senderKeySkid,
     },
   })
+}
+
+// A sent ~service only holds the base58 key. The kms key id lives on the out of band record or did record we created.
+async function setSenderKeyId(
+  agentContext: AgentContext,
+  senderKey: Kms.PublicJwk,
+  outOfBandRecord?: DidCommOutOfBandRecord
+): Promise<void> {
+  const senderOutOfBandRecords =
+    outOfBandRecord?.role === DidCommOutOfBandRole.Sender
+      ? [outOfBandRecord]
+      : await agentContext.dependencyManager.resolve(DidCommOutOfBandRepository).findByQuery(agentContext, {
+          role: DidCommOutOfBandRole.Sender,
+          recipientKeyFingerprints: [senderKey.fingerprint],
+        })
+  const inlineOutOfBandRecord = senderOutOfBandRecords.find((record) =>
+    record.invitationInlineServiceKeys?.some(
+      ({ recipientKeyFingerprint }) => recipientKeyFingerprint === senderKey.fingerprint
+    )
+  )
+
+  if (!inlineOutOfBandRecord && (await setCreatedDidKeyId(agentContext, senderKey))) return
+
+  const senderOutOfBandRecord = inlineOutOfBandRecord ?? senderOutOfBandRecords[0]
+  if (!senderOutOfBandRecord) return
+
+  const ourService = await agentContext.dependencyManager
+    .resolve(DidCommOutOfBandService)
+    .getResolvedServiceForOutOfBandServices(
+      agentContext,
+      senderOutOfBandRecord.outOfBandInvitation.getServices(),
+      senderOutOfBandRecord.invitationInlineServiceKeys
+    )
+
+  const ourKey = ourService.recipientKeys.find(({ fingerprint }) => fingerprint === senderKey.fingerprint)
+  if (ourKey?.hasKeyId) {
+    senderKey.keyId = ourKey.keyId
+    senderKey.kmsBackend = ourKey.kmsBackend
+  }
+}
+
+async function setCreatedDidKeyId(agentContext: AgentContext, publicJwk: Kms.PublicJwk): Promise<boolean> {
+  try {
+    const { didDocument, keys } = await agentContext.dependencyManager
+      .resolve(DidCommDocumentService)
+      .resolveCreatedDidDocumentWithKeysByRecipientKey(agentContext, publicJwk)
+
+    const verificationMethod = didDocument.findVerificationMethodByPublicKey(publicJwk)
+    const key = getDidDocumentKeyForVerificationMethod(verificationMethod, keys)
+    publicJwk.keyId = key?.kmsKeyId ?? publicJwk.legacyKeyId
+    publicJwk.kmsBackend = key?.kmsBackend
+    return true
+  } catch (error) {
+    if (error instanceof RecordNotFoundError) return false
+    throw error
+  }
 }
 
 /**
@@ -233,6 +293,7 @@ async function getServicesForMessage(
     if (oobRecordRecipientRouting && ourService) {
       ourService.recipientKeys[0].keyId =
         oobRecordRecipientRouting.recipientKeyId ?? ourService.recipientKeys[0].legacyKeyId
+      ourService.recipientKeys[0].kmsBackend = oobRecordRecipientRouting.recipientKmsBackend
     }
   }
   // we either miss ourService (even though a message was sent) or we miss recipientService
@@ -284,6 +345,7 @@ async function createOurService(
     ) as Kms.PublicJwk<Kms.Ed25519PublicJwk>
 
     recipientPublicJwk.keyId = oobRecordRecipientRouting.recipientKeyId ?? recipientPublicJwk.legacyKeyId
+    recipientPublicJwk.kmsBackend = oobRecordRecipientRouting.recipientKmsBackend
 
     // Restore the independent keyAgreement key (X25519 or P-256) from metadata if available.
     let keyAgreementKey: DidCommV2KeyAgreementJwk | undefined
@@ -292,6 +354,7 @@ async function createOurService(
         oobRecordRecipientRouting.keyAgreementKeyFingerprint
       ) as DidCommV2KeyAgreementJwk
       keyAgreementKey.keyId = oobRecordRecipientRouting.keyAgreementKeyId ?? keyAgreementKey.legacyKeyId
+      keyAgreementKey.kmsBackend = oobRecordRecipientRouting.keyAgreementKmsBackend
     }
 
     const baseRouting = {
@@ -322,8 +385,10 @@ async function createOurService(
       outOfBandRecord.metadata.set(DidCommOutOfBandRecordMetadataKeys.RecipientRouting, {
         recipientKeyFingerprint: routing.recipientKey.fingerprint,
         recipientKeyId: routing.recipientKey.keyId,
+        recipientKmsBackend: routing.recipientKey.kmsBackend,
         keyAgreementKeyFingerprint: routing.keyAgreementKey?.fingerprint,
         keyAgreementKeyId: routing.keyAgreementKey?.keyId,
+        keyAgreementKmsBackend: routing.keyAgreementKey?.kmsBackend,
         routingKeyFingerprints: (routing.routingKeys ?? []).map((key) => key.fingerprint),
         endpoints: routing.endpoints,
         mediatorId: routing.mediatorId,

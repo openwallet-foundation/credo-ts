@@ -69,6 +69,23 @@ export class DidCommDispatcher {
     await next()
   }
 
+  /**
+   * Throw when the message type does not support the DIDComm version of its connection or of the envelope it arrived in.
+   */
+  private assertSupportedDidCommVersion({ message, connection, didcommVersion }: DidCommInboundMessageContext): void {
+    const supported = message.supportedDidCommVersions
+    if (!supported || supported.length === 0) return
+
+    const versions = [connection ? (connection.didcommVersion ?? 'v1') : undefined, didcommVersion]
+    const unsupportedVersion = versions.find((version) => version !== undefined && !supported.includes(version))
+    if (unsupportedVersion) {
+      throw new DidCommProblemReportError(
+        `Error handling message ${message.id} with type ${message.type}. The message type is not supported over DIDComm ${unsupportedVersion}`,
+        { problemCode: DidCommProblemReportReason.MessageParseFailure }
+      )
+    }
+  }
+
   public async dispatch(messageContext: DidCommInboundMessageContext): Promise<void> {
     const { agentContext, connection, senderKey, recipientKey, message, encryptedMessage } = messageContext
 
@@ -90,6 +107,8 @@ export class DidCommDispatcher {
     let handled = false
 
     try {
+      this.assertSupportedDidCommVersion(messageContext)
+
       const messageHandlerMiddlewares =
         agentContext.dependencyManager.resolve(DidCommMessageHandlerRegistry).messageHandlerMiddlewares
       const middlewares = [
@@ -126,8 +145,11 @@ export class DidCommDispatcher {
           })
         }
 
+        // A reply over a return route uses the version of the inbound envelope, and a v1 envelope cannot carry a
+        // report-problem 2.0 message
         const outboundProblemReport: DidCommMessage | undefined =
           messageContext.connection.didcommVersion === 'v2' &&
+          messageContext.didcommVersion !== 'v1' &&
           problemReportMessage.type === DidCommProblemReportMessage.type.messageTypeUri
             ? DidCommProblemReportV2Message.fromProblemReportMessage(problemReportMessage, message)
             : problemReportMessage
@@ -144,13 +166,14 @@ export class DidCommDispatcher {
           })
         }
       } else {
-        this.logger.error(`Error handling message with type ${message.type}`, {
-          message: message.toJSON(),
+        this.logger.warn(`Error handling message with type ${message.type}`, {
+          messageId: message.id,
           error,
           senderKey: senderKey?.fingerprint,
           recipientKey: recipientKey?.fingerprint,
           connectionId: connection?.id,
         })
+        this.logger.debug(`Contents of message ${message.id} that failed handling`, { message: message.toJSON() })
 
         throw error
       }
