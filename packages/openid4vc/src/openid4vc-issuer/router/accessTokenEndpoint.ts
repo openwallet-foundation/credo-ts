@@ -107,7 +107,7 @@ export function handleTokenRequest(config: OpenId4VcIssuerModuleConfig) {
           })
       }
 
-      let issuanceSession = await issuanceSessionRepository.findSingleByQuery(agentContext, query)
+      const issuanceSession = await issuanceSessionRepository.findSingleByQuery(agentContext, query)
       if (!issuanceSession || !allowedStates.includes(issuanceSession.state)) {
         throw new Oauth2ServerErrorResponseError({
           error: Oauth2ErrorCodes.InvalidGrant,
@@ -135,7 +135,7 @@ export function handleTokenRequest(config: OpenId4VcIssuerModuleConfig) {
 
       if (grant.grantType === preAuthorizedCodeGrantIdentifier) {
         if (issuanceSession.userPin && grant.txCode) {
-          issuanceSession = await verifyTxCode(agentContext, config, issuanceSession, grant.txCode, allowedStates)
+          await verifyTxCode(agentContext, config, issuanceSession, grant.txCode, allowedStates)
         }
 
         if (!issuanceSession.preAuthorizedCode) {
@@ -435,8 +435,8 @@ export function handleTokenRequest(config: OpenId4VcIssuerModuleConfig) {
 }
 
 /**
- * Verifies the `tx_code` under a record lock and counts invalid values, so concurrent requests can't
- * exceed `txCodeMaxAttempts`. Returns the issuance session as read under the lock.
+ * Verifies the `tx_code` and throws when it is invalid. Invalid values are counted under a record lock, so concurrent
+ * requests can't exceed `txCodeMaxAttempts`.
  */
 async function verifyTxCode(
   agentContext: AgentContext,
@@ -446,7 +446,7 @@ async function verifyTxCode(
   allowedStates: OpenId4VcIssuanceSessionState[]
 ) {
   // A valid tx_code doesn't change the session, so it needs no lock. The state is checked when the token is stored.
-  if (issuanceSession.userPin === txCode) return issuanceSession
+  if (issuanceSession.userPin === txCode) return
 
   const openId4VcIssuerService = agentContext.resolve(OpenId4VcIssuerService)
   const result = await openId4VcIssuerService.updateIssuanceSessionWithLock(agentContext, issuanceSession, {

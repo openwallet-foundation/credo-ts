@@ -635,20 +635,18 @@ export class MdocDcApiService {
     newState: MdocVerificationSessionState
   ) {
     let previousState = verificationSession.state
-    await this.mdocVerificationSessionRepository.updateByIdWithLock(
+    const updatedVerificationSession = await this.mdocVerificationSessionRepository.updateByIdWithLock(
       agentContext,
       verificationSession.id,
       async (record) => {
         previousState = record.state
-        // Throwing skips the write
-        if (record.state !== MdocVerificationSessionState.RequestCreated) {
-          throw new MdocVerificationSessionFinishedError()
-        }
+        if (record.state !== MdocVerificationSessionState.RequestCreated) return false
 
         verificationSession.state = newState
         return verificationSession
       }
     )
+    if (!updatedVerificationSession) throw new MdocVerificationSessionFinishedError()
 
     this.emitStateChangedEvent(agentContext, verificationSession, previousState)
   }

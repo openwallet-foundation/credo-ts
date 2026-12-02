@@ -103,10 +103,13 @@ export class AskarStorageService<T extends BaseRecord> implements StorageService
         }
 
         const recordInstance = recordToInstance(record, recordClass)
-        const updatedRecord = await updateCallback(recordInstance).catch((error) => {
+        let updatedRecord: T
+        try {
+          updatedRecord = await updateCallback(recordInstance)
+        } catch (error) {
           callbackError = error
           throw error
-        })
+        }
 
         updatedRecord.updatedAt = new Date()
         const value = JsonTransformer.serialize(updatedRecord)

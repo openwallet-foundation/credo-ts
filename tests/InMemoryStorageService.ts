@@ -155,10 +155,11 @@ export class InMemoryStorageService<T extends BaseRecord<any, any, any> = BaseRe
       await this.update(agentContext, updatedRecord)
       return updatedRecord
     })
-    this.locks.set(
-      lockKey,
-      result.catch(() => undefined)
-    )
+    const settled = result.catch(() => undefined)
+    this.locks.set(lockKey, settled)
+    void settled.then(() => {
+      if (this.locks.get(lockKey) === settled) this.locks.delete(lockKey)
+    })
 
     return result
   }

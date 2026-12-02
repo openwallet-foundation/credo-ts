@@ -133,12 +133,6 @@ import { generateTxCode } from './util/txCode'
 /**
  * @internal
  */
-class IssuanceSessionNotUpdatedError extends CredoError {
-  public constructor() {
-    super('The stored issuance session does not allow the update')
-  }
-}
-
 @injectable()
 export class OpenId4VcIssuerService {
   private w3cCredentialService: W3cCredentialService
@@ -2237,23 +2231,19 @@ export class OpenId4VcIssuerService {
     { allowedStates, update, error }: OpenId4VcUpdateIssuanceSessionWithLockOptions
   ) {
     let previousState = issuanceSession.state
-    try {
-      const updatedIssuanceSession = await this.openId4VcIssuanceSessionRepository.updateByIdWithLock(
-        agentContext,
-        issuanceSession.id,
-        async (record) => {
-          previousState = record.state
-          // Throwing skips the write
-          if (!allowedStates.includes(record.state) || !update(record)) throw new IssuanceSessionNotUpdatedError()
-          return record
-        }
-      )
-      return { issuanceSession: updatedIssuanceSession, previousState }
-    } catch (caughtError) {
-      if (!(caughtError instanceof IssuanceSessionNotUpdatedError)) throw caughtError
+    const updatedIssuanceSession = await this.openId4VcIssuanceSessionRepository.updateByIdWithLock(
+      agentContext,
+      issuanceSession.id,
+      async (record) => {
+        previousState = record.state
+        return allowedStates.includes(record.state) && update(record) ? record : false
+      }
+    )
+    if (!updatedIssuanceSession) {
       if (error) throw error
       return undefined
     }
+    return { issuanceSession: updatedIssuanceSession, previousState }
   }
 
   /**

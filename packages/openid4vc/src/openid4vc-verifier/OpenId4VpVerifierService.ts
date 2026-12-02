@@ -1539,6 +1539,23 @@ export class OpenId4VpVerifierService {
   public async updatePendingState(
     agentContext: AgentContext,
     verificationSession: OpenId4VcVerificationSessionRecord,
+    newState: OpenId4VcVerificationSessionState.ResponseVerified,
+    options: Pick<
+      Extract<
+        OpenId4VcVerificationSessionStateChangedEventPayload,
+        { state: OpenId4VcVerificationSessionState.ResponseVerified }
+      >,
+      'verifiedAuthorizationResponse'
+    >
+  ): Promise<void>
+  public async updatePendingState(
+    agentContext: AgentContext,
+    verificationSession: OpenId4VcVerificationSessionRecord,
+    newState: Exclude<OpenId4VcVerificationSessionState, OpenId4VcVerificationSessionState.ResponseVerified>
+  ): Promise<void>
+  public async updatePendingState(
+    agentContext: AgentContext,
+    verificationSession: OpenId4VcVerificationSessionRecord,
     newState: OpenId4VcVerificationSessionState,
     options: Pick<OpenId4VcVerificationSessionStateChangedEventPayload, 'verifiedAuthorizationResponse'> = {}
   ) {
@@ -1548,18 +1565,18 @@ export class OpenId4VpVerifierService {
     ]
 
     let previousState = verificationSession.state
-    await this.openId4VcVerificationSessionRepository.updateByIdWithLock(
+    const updatedVerificationSession = await this.openId4VcVerificationSessionRepository.updateByIdWithLock(
       agentContext,
       verificationSession.id,
       async (record) => {
         previousState = record.state
-        // Throwing skips the write
-        if (!pendingStates.includes(record.state)) throw new OpenId4VcVerificationSessionFinishedError()
+        if (!pendingStates.includes(record.state)) return false
 
         verificationSession.state = newState
         return verificationSession
       }
     )
+    if (!updatedVerificationSession) throw new OpenId4VcVerificationSessionFinishedError()
 
     this.emitStateChangedEvent(agentContext, verificationSession, previousState, options)
   }

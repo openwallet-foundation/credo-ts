@@ -135,6 +135,41 @@ describe('Repository', () => {
       expect(storageMock.update).toHaveBeenCalledWith(agentContext, updatedRecord)
       expect(returnValue).toBe(updatedRecord)
     })
+
+    it('should return undefined without writing when the callback returns false', async () => {
+      const record = getRecord({ id: 'test-id' })
+      storageMock.updateByIdWithLock = undefined
+      mockFunction(storageMock.getById).mockReturnValue(Promise.resolve(record))
+
+      const returnValue = await repository.updateByIdWithLock(agentContext, 'test-id', async () => false as const)
+
+      expect(storageMock.update).not.toHaveBeenCalled()
+      expect(returnValue).toBeUndefined()
+    })
+
+    it('should return undefined when a storage service wraps the error thrown for a skipped write', async () => {
+      const record = getRecord({ id: 'test-id' })
+      storageMock.updateByIdWithLock = async (_agentContext, _recordClass, _id, updateCallback) =>
+        updateCallback(record).catch((error) => {
+          throw new CredoError('Wrapped', { cause: error })
+        })
+
+      expect(await repository.updateByIdWithLock(agentContext, 'test-id', async () => false as const)).toBeUndefined()
+    })
+
+    it('should rethrow an error thrown by the callback', async () => {
+      const record = getRecord({ id: 'test-id' })
+      storageMock.updateByIdWithLock = undefined
+      mockFunction(storageMock.getById).mockReturnValue(Promise.resolve(record))
+      const error = new Error('callback failed')
+
+      await expect(
+        repository.updateByIdWithLock(agentContext, 'test-id', async () => {
+          throw error
+        })
+      ).rejects.toBe(error)
+      expect(storageMock.update).not.toHaveBeenCalled()
+    })
   })
 
   describe('delete()', () => {
