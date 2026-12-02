@@ -3,6 +3,7 @@ import { injectable } from '../../plugins'
 import type {
   CreateTokenStatusListOptions,
   FetchTokenStatusListOptions,
+  RemoveCachedTokenStatusListOptions,
   TokenStatusListFormat,
   TokenStatusListResult,
   TokenStatusListResultFor,
@@ -39,5 +40,13 @@ export class TokenStatusListApi {
     options: FetchTokenStatusListOptions<AcceptedFormats>
   ): Promise<TokenStatusListResultFor<AcceptedFormats>> {
     return this.tokenStatusListService.fetchTokenStatusList(this.agentContext, options)
+  }
+
+  /**
+   * Remove the cached status list for a uri, so the next verification fetches it. Call it after publishing a new
+   * version of a list this agent also verifies.
+   */
+  public async removeCachedTokenStatusList(options: RemoveCachedTokenStatusListOptions): Promise<void> {
+    await this.tokenStatusListService.removeCachedTokenStatusList(this.agentContext, options)
   }
 }

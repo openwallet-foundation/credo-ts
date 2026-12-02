@@ -42,6 +42,22 @@ describe('RedisCache', () => {
     await expect(redisCache.get(agentContext, '4')).resolves.toBeNull()
   })
 
+  it('should remove several keys with one command', async () => {
+    await redisCache.set(agentContext, 'several-1', 'a', undefined, { scope: 'global' })
+    await redisCache.set(agentContext, 'several-2', 'b', undefined, { scope: 'global' })
+    const delSpy = vi.spyOn(redisCache['_client'], 'del')
+    onTestFinished(() => delSpy.mockRestore())
+
+    await redisCache.remove(agentContext, ['several-1', 'several-2'], { scope: 'global' })
+    expect(delSpy).toHaveBeenCalledTimes(1)
+    await expect(redisCache.get(agentContext, 'several-1', { scope: 'global' })).resolves.toBeNull()
+    await expect(redisCache.get(agentContext, 'several-2', { scope: 'global' })).resolves.toBeNull()
+  })
+
+  it('should throw when removing an empty array of keys', async () => {
+    await expect(redisCache.remove(agentContext, [])).rejects.toThrow('requires at least one key')
+  })
+
   it('should set key "5" and delete after ttl', async () => {
     await expect(redisCache.set(agentContext, '5', 'a', 2)).resolves.toBeUndefined()
     await new Promise((r) => setTimeout(r, 2100))

@@ -31,7 +31,13 @@ export interface Cache {
     expiresInSeconds?: number,
     options?: CacheOptions
   ): Promise<void>
-  remove(agentContext: AgentContext, key: string, options?: CacheOptions): Promise<void>
+
+  /**
+   * Remove a key, or several keys at once, so a cache that is billed per command, like serverless Redis, can remove
+   * them in one.
+   */
+  // A property rather than a method, so TypeScript rejects a `remove` that only takes a single key
+  remove: (agentContext: AgentContext, key: string | string[], options?: CacheOptions) => Promise<void>
 
   /** Called when the agent shuts down, for example to close a connection the cache opened. */
   shutdown?(agentContext: AgentContext): Promise<void>

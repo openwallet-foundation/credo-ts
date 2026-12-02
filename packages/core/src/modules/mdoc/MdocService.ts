@@ -13,6 +13,7 @@ import type {
   MdocDeviceResponseOptions,
   MdocDeviceResponsePresentationDefinitionOptions,
   MdocDeviceResponseVerifyOptions,
+  MdocRemoveCachedIdentifierListOptions,
   MdocResolvedRequest,
   MdocSelectCredentialsForRequestOptions,
   MdocSelectedCredentials,
@@ -21,6 +22,7 @@ import type {
   MdocValidCredential,
   MdocVerifyOptions,
 } from './MdocOptions'
+import { removeCachedIdentifierList } from './mdocStatusListCache'
 import {
   MdocRecord,
   MdocRepository,
@@ -308,6 +310,10 @@ export class MdocService {
 
   public async update(agentContext: AgentContext, mdocRecord: MdocRecord) {
     await this.mdocRepository.update(agentContext, mdocRecord)
+  }
+
+  public async removeCachedIdentifierList(agentContext: AgentContext, options: MdocRemoveCachedIdentifierListOptions) {
+    await removeCachedIdentifierList(agentContext, options.uri)
   }
 
   public async getVerificationSessionById(

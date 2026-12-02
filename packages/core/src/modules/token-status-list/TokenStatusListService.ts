@@ -16,9 +16,11 @@ import { injectable } from '../../plugins'
 import { dateToSeconds } from '../../utils'
 import { DidsApi, parseDid } from '../dids'
 import { fetchStatusListResponse } from './fetchStatusListResponse'
+import { removeCachedStatusList } from './statusListCache'
 import type {
   CreateTokenStatusListOptions,
   FetchTokenStatusListOptions,
+  RemoveCachedTokenStatusListOptions,
   StatusListInput,
   TokenStatusListFormat,
   TokenStatusListResult,
@@ -306,5 +308,9 @@ export class TokenStatusListService {
     }
 
     throw new CredoError(`Could not parse token from URL '${options.uri}'`)
+  }
+
+  public async removeCachedTokenStatusList(agentContext: AgentContext, options: RemoveCachedTokenStatusListOptions) {
+    await removeCachedStatusList(agentContext, options.uri)
   }
 }

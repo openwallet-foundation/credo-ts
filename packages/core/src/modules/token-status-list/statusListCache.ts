@@ -2,67 +2,100 @@ import type { AgentContext } from '../../agent'
 import { JsonEncoder, nowInSeconds } from '../../utils'
 import { CacheModuleConfig } from '../cache'
 import { TokenStatusListModuleConfig } from './TokenStatusListModuleConfig'
+import type { TokenStatusListFormat } from './TokenStatusListOptions'
 
 /**
- * The status list JWT of an SD-JWT VC, or the status list or identifier list CWT of an mdoc. A CWT is
- * cached as base64url, as cache values must survive JSON serialization.
+ * A status list token as served at its uri. A CWT is cached as base64url, as cache values must survive JSON
+ * serialization.
  */
-export type CachedStatusListType = 'statusListJwt' | 'statusListCwt' | 'identifierListCwt'
+export type CachedStatusList = { format: TokenStatusListFormat; token: string }
 
-function statusListCacheKey(type: CachedStatusListType, uri: string) {
-  return `token-status-list:${type}:v1:${uri}`
+/**
+ * The formats a verification accepts for a status list: a JWT for an SD-JWT VC, a CWT or a JWT for an mdoc. A uri can
+ * serve a different token for each `Accept` header, so a list is cached per accepted formats.
+ */
+export type StatusListAcceptedFormats = 'jwt' | 'cwt,jwt'
+
+function statusListCacheKey(acceptedFormats: StatusListAcceptedFormats, uri: string) {
+  return `token-status-list:v1:${acceptedFormats}:${uri}`
+}
+
+/**
+ * Return a cached list, or `null` if not cached.
+ *
+ * Status and identifier lists are public data, so they are cached in the global scope.
+ */
+export async function getCachedList(agentContext: AgentContext, key: string): Promise<unknown> {
+  if (agentContext.resolve(TokenStatusListModuleConfig).statusListCacheExpirySeconds <= 0) return null
+
+  const cache = agentContext.resolve(CacheModuleConfig).cache
+  return cache.get<unknown>(agentContext, key, { scope: 'global' })
+}
+
+/**
+ * Cache a list for its `ttl`, or `statusListWithoutTtlCacheExpirySeconds` without one, never past its `exp`
+ * (in seconds), and limited by `statusListCacheExpirySeconds`.
+ *
+ * Callers must only cache a list after its signature is verified, at the time it was fetched.
+ */
+export async function setCachedList(
+  agentContext: AgentContext,
+  key: string,
+  value: unknown,
+  { exp, ttl }: { exp?: unknown; ttl?: unknown }
+): Promise<void> {
+  const config = agentContext.resolve(TokenStatusListModuleConfig)
+  if (config.statusListCacheExpirySeconds <= 0) return
+
+  const timeToLive = typeof ttl === 'number' && ttl > 0 ? ttl : config.statusListWithoutTtlCacheExpirySeconds
+  const secondsUntilExpiry = typeof exp === 'number' ? exp - nowInSeconds() : Infinity
+
+  const expiresInSeconds = Math.floor(Math.min(timeToLive, secondsUntilExpiry, config.statusListCacheExpirySeconds))
+  if (expiresInSeconds <= 0) return
+
+  const cache = agentContext.resolve(CacheModuleConfig).cache
+  await cache.set(agentContext, key, value, expiresInSeconds, { scope: 'global' })
 }
 
 /**
  * Return the cached status list for a uri, or `null` if not cached.
- *
- * Status lists are public data, so they are cached in the global scope.
  */
 export async function getCachedStatusList(
   agentContext: AgentContext,
-  type: CachedStatusListType,
+  acceptedFormats: StatusListAcceptedFormats,
   uri: string
-): Promise<string | null> {
-  if (agentContext.resolve(TokenStatusListModuleConfig).statusListCacheExpirySeconds <= 0) return null
+): Promise<CachedStatusList | null> {
+  const cached = (await getCachedList(
+    agentContext,
+    statusListCacheKey(acceptedFormats, uri)
+  )) as Partial<CachedStatusList> | null
+  if (typeof cached?.token !== 'string' || (cached.format !== 'jwt' && cached.format !== 'cwt')) return null
 
-  const cache = agentContext.resolve(CacheModuleConfig).cache
-  const cached = await cache.get<unknown>(agentContext, statusListCacheKey(type, uri), { scope: 'global' })
-  return typeof cached === 'string' ? cached : null
+  return { format: cached.format, token: cached.token }
 }
 
 /**
- * Cache a status list for as long as its `ttl` and `exp` (in seconds) allow, limited by
- * `statusListCacheExpirySeconds`. A token with neither claim is not cached.
- *
- * Callers must only cache a status list after its signature is verified, at the time it was fetched.
+ * Cache a status list, see {@link setCachedList}.
  */
 export async function setCachedStatusList(
   agentContext: AgentContext,
-  type: CachedStatusListType,
+  acceptedFormats: StatusListAcceptedFormats,
   uri: string,
-  token: string,
-  { exp, ttl }: { exp?: unknown; ttl?: unknown }
+  statusList: CachedStatusList,
+  claims: { exp?: unknown; ttl?: unknown }
 ): Promise<void> {
-  const maxExpirySeconds = agentContext.resolve(TokenStatusListModuleConfig).statusListCacheExpirySeconds
-  if (maxExpirySeconds <= 0) return
-
-  const timeToLive = typeof ttl === 'number' && ttl > 0 ? ttl : undefined
-  const secondsUntilExpiry = typeof exp === 'number' ? exp - nowInSeconds() : undefined
-  if (timeToLive === undefined && secondsUntilExpiry === undefined) return
-
-  const expiresInSeconds = Math.floor(
-    Math.min(timeToLive ?? Infinity, secondsUntilExpiry ?? Infinity, maxExpirySeconds)
-  )
-  if (expiresInSeconds <= 0) return
-
-  const cache = agentContext.resolve(CacheModuleConfig).cache
-  await cache.set(agentContext, statusListCacheKey(type, uri), token, expiresInSeconds, { scope: 'global' })
+  await setCachedList(agentContext, statusListCacheKey(acceptedFormats, uri), statusList, claims)
 }
 
 /**
- * Cache a status list JWT, see {@link setCachedStatusList}.
+ * Cache a status list JWT, see {@link setCachedList}.
  */
-export async function setCachedStatusListJwt(agentContext: AgentContext, uri: string, jwt: string): Promise<void> {
+export async function setCachedStatusListJwt(
+  agentContext: AgentContext,
+  acceptedFormats: StatusListAcceptedFormats,
+  uri: string,
+  jwt: string
+): Promise<void> {
   // Once a release of @sd-jwt/sd-jwt-vc has identity-common-ts#462, cache from the `statusValidator`, which gets the decoded payload.
   let payload: { exp?: unknown; ttl?: unknown }
   try {
@@ -71,5 +104,18 @@ export async function setCachedStatusListJwt(agentContext: AgentContext, uri: st
     return
   }
 
-  await setCachedStatusList(agentContext, 'statusListJwt', uri, jwt, payload)
+  await setCachedStatusList(agentContext, acceptedFormats, uri, { format: 'jwt', token: jwt }, payload)
+}
+
+/**
+ * Remove the cached status lists for a uri, for each of the accepted formats.
+ */
+export async function removeCachedStatusList(agentContext: AgentContext, uri: string): Promise<void> {
+  const cache = agentContext.resolve(CacheModuleConfig).cache
+  const allAcceptedFormats: StatusListAcceptedFormats[] = ['jwt', 'cwt,jwt']
+  await cache.remove(
+    agentContext,
+    allAcceptedFormats.map((acceptedFormats) => statusListCacheKey(acceptedFormats, uri)),
+    { scope: 'global' }
+  )
 }

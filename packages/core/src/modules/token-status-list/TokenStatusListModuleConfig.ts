@@ -18,12 +18,20 @@ export interface TokenStatusListModuleConfigOptions {
 
   /**
    * Maximum seconds to cache a fetched status list of an SD-JWT VC, or status or identifier list of an mdoc.
-   * It is cached for its `ttl` and `exp` claims, up to this value, and not at all without either. Set to 0 to
-   * disable the cache.
+   * It is cached for its `ttl` claim, or `statusListWithoutTtlCacheExpirySeconds` without one, and never past
+   * its `exp` claim. Set to 0 to disable the cache.
    *
    * @default 300 (5 minutes)
    */
   statusListCacheExpirySeconds?: number
+
+  /**
+   * Seconds to cache a fetched list without a `ttl` claim, up to `statusListCacheExpirySeconds`. Set to 0 to
+   * not cache it.
+   *
+   * @default 30
+   */
+  statusListWithoutTtlCacheExpirySeconds?: number
 }
 
 /**
@@ -47,5 +55,10 @@ export class TokenStatusListModuleConfig {
   /** See {@link TokenStatusListModuleConfigOptions.statusListCacheExpirySeconds} */
   public get statusListCacheExpirySeconds() {
     return this.options.statusListCacheExpirySeconds ?? 300
+  }
+
+  /** See {@link TokenStatusListModuleConfigOptions.statusListWithoutTtlCacheExpirySeconds} */
+  public get statusListWithoutTtlCacheExpirySeconds() {
+    return this.options.statusListWithoutTtlCacheExpirySeconds ?? 30
   }
 }

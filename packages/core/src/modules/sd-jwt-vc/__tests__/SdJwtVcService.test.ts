@@ -13,6 +13,7 @@ import {
   KeyDidRegistrar,
   KeyDidResolver,
   parseDid,
+  TokenStatusListApi,
   TokenStatusListModuleConfig,
   TypedArrayEncoder,
   X509Certificate,
@@ -209,8 +210,14 @@ describe('SdJwtVcService', () => {
       .matchHeader('accept', 'application/statuslist+jwt')
       .reply(200, statusList, { 'Content-Type': 'application/statuslist+jwt' })
 
-  afterEach(() => {
+  afterEach(async () => {
     nock.cleanAll()
+    // The tests serve different status lists at the same uri
+    await agent.context
+      .resolve(CacheModuleConfig)
+      .cache.remove(agent.context, 'token-status-list:v1:jwt:https://example.com/status-list', {
+        scope: 'global',
+      })
   })
 
   beforeAll(async () => {
@@ -1697,7 +1704,7 @@ describe('SdJwtVcService', () => {
     test('Verify sd-jwt-vc with status serves a verified status list with a ttl from the cache', async () => {
       const sdJwtVcService = agent.dependencyManager.resolve(SdJwtVcService)
       const cache = agent.context.resolve(CacheModuleConfig).cache
-      const cacheKey = 'token-status-list:statusListJwt:v1:https://example.com/status-list'
+      const cacheKey = 'token-status-list:v1:jwt:https://example.com/status-list'
 
       const statusList = await generateStatusList(agent.context, issuerKey, issuerDidUrl, 24, [], { ttl: 60 })
       const presentation = await sdJwtVcService.present(agent.context, {
@@ -1713,25 +1720,83 @@ describe('SdJwtVcService', () => {
           expect(verificationResult.isValid).toBe(true)
         }
         expect(scope.isDone()).toBe(true)
-        expect(await cache.get(agent.context, cacheKey, { scope: 'global' })).toEqual(statusList)
+        expect(await cache.get(agent.context, cacheKey, { scope: 'global' })).toEqual({
+          format: 'jwt',
+          token: statusList,
+        })
       } finally {
         await cache.remove(agent.context, cacheKey, { scope: 'global' })
       }
     })
 
-    test('Verify sd-jwt-vc with status does not cache a status list without ttl and exp, or with an invalid signature', async () => {
+    test('Verify sd-jwt-vc with status caches a status list without ttl and exp for 30 seconds', async () => {
       const sdJwtVcService = agent.dependencyManager.resolve(SdJwtVcService)
       const cache = agent.context.resolve(CacheModuleConfig).cache
-      const cacheKey = 'token-status-list:statusListJwt:v1:https://example.com/status-list'
+      const cacheKey = 'token-status-list:v1:jwt:https://example.com/status-list'
+      const setSpy = vi.spyOn(cache, 'set')
+      onTestFinished(() => setSpy.mockRestore())
 
+      const statusList = await generateStatusList(agent.context, issuerKey, issuerDidUrl, 24, [])
       const presentation = await sdJwtVcService.present(agent.context, {
         sdJwtVc: withHolderKey(simpleSdJwtVcWithStatus),
         presentationFrame: {},
       })
 
-      mockStatusList(await generateStatusList(agent.context, issuerKey, issuerDidUrl, 24, []))
+      mockStatusList(statusList)
       expect((await sdJwtVcService.verify(agent.context, { sdJwtVc: presentation })).isValid).toBe(true)
-      expect(await cache.get(agent.context, cacheKey, { scope: 'global' })).toBeNull()
+      expect(setSpy).toHaveBeenCalledWith(agent.context, cacheKey, { format: 'jwt', token: statusList }, 30, {
+        scope: 'global',
+      })
+    })
+
+    test('Verify sd-jwt-vc with status fetches the status list again once it is removed from the cache', async () => {
+      const sdJwtVcService = agent.dependencyManager.resolve(SdJwtVcService)
+      const presentation = await sdJwtVcService.present(agent.context, {
+        sdJwtVc: withHolderKey(simpleSdJwtVcWithStatus),
+        presentationFrame: {},
+      })
+
+      mockStatusList(await generateStatusList(agent.context, issuerKey, issuerDidUrl, 24, [], { ttl: 60 }))
+      expect((await sdJwtVcService.verify(agent.context, { sdJwtVc: presentation })).isValid).toBe(true)
+
+      // The issuer revokes the credential and publishes the new list
+      mockStatusList(await generateStatusList(agent.context, issuerKey, issuerDidUrl, 24, [12], { ttl: 60 }))
+      await agent.context
+        .resolve(TokenStatusListApi)
+        .removeCachedTokenStatusList({ uri: 'https://example.com/status-list' })
+      expect((await sdJwtVcService.verify(agent.context, { sdJwtVc: presentation })).isValid).toBe(false)
+    })
+
+    test('Verify sd-jwt-vc with status does not use the status list an mdoc verification cached for the uri', async () => {
+      const sdJwtVcService = agent.dependencyManager.resolve(SdJwtVcService)
+      const cache = agent.context.resolve(CacheModuleConfig).cache
+      const mdocCacheKey = 'token-status-list:v1:cwt,jwt:https://example.com/status-list'
+      onTestFinished(() => cache.remove(agent.context, mdocCacheKey, { scope: 'global' }))
+      const presentation = await sdJwtVcService.present(agent.context, {
+        sdJwtVc: withHolderKey(simpleSdJwtVcWithStatus),
+        presentationFrame: {},
+      })
+
+      // The uri serves an mdoc verification a different list, in which the credential is revoked
+      const mdocStatusList = await generateStatusList(agent.context, issuerKey, issuerDidUrl, 24, [12], { ttl: 60 })
+      await cache.set(agent.context, mdocCacheKey, { format: 'jwt', token: mdocStatusList }, 60, { scope: 'global' })
+      const scope = mockStatusList(
+        await generateStatusList(agent.context, issuerKey, issuerDidUrl, 24, [], { ttl: 60 })
+      )
+
+      expect((await sdJwtVcService.verify(agent.context, { sdJwtVc: presentation })).isValid).toBe(true)
+      expect(scope.isDone()).toBe(true)
+    })
+
+    test('Verify sd-jwt-vc with status does not cache a status list with an invalid signature', async () => {
+      const sdJwtVcService = agent.dependencyManager.resolve(SdJwtVcService)
+      const cache = agent.context.resolve(CacheModuleConfig).cache
+      const cacheKey = 'token-status-list:v1:jwt:https://example.com/status-list'
+
+      const presentation = await sdJwtVcService.present(agent.context, {
+        sdJwtVc: withHolderKey(simpleSdJwtVcWithStatus),
+        presentationFrame: {},
+      })
 
       const otherKey = await agent.kms.createKey({ type: { kty: 'OKP', crv: 'Ed25519' } })
       mockStatusList(

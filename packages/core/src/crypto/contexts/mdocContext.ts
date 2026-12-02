@@ -43,14 +43,14 @@ export const getMdocContext = (
 
   return {
     // Only used for the status and identifier lists that an mdoc references
-    fetch: (url, init, context) => {
-      const fetch = () => fetchStatusListResponse(agentContext, url, init)
-
-      // The library fetches lists by their uri string
-      return typeof url === 'string'
-        ? fetchMdocStatusList(agentContext, url, context, fetch, fetchedStatusLists)
-        : fetch()
-    },
+    fetch: (url, init, context) =>
+      fetchMdocStatusList(
+        agentContext,
+        url instanceof Request ? url.url : url.toString(),
+        context,
+        () => fetchStatusListResponse(agentContext, url, init),
+        fetchedStatusLists
+      ),
     crypto: {
       digest: async (input) => {
         const { bytes, digestAlgorithm } = input

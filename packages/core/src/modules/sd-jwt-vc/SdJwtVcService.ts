@@ -347,7 +347,7 @@ export class SdJwtVcService {
           if (isValid) {
             const statusListJwt = `${data}.${signature}`
             const uri = fetchedStatusListUris.get(statusListJwt)
-            if (uri) await setCachedStatusListJwt(agentContext, uri, statusListJwt)
+            if (uri) await setCachedStatusListJwt(agentContext, 'jwt', uri, statusListJwt)
           }
 
           return isValid
@@ -670,8 +670,8 @@ export class SdJwtVcService {
 
     return async (uri: string) => {
       const defaultFetcher = async () => {
-        const cached = await getCachedStatusList(agentContext, 'statusListJwt', uri)
-        if (cached) return cached
+        const cached = await getCachedStatusList(agentContext, 'jwt', uri)
+        if (cached?.format === 'jwt') return cached.token
 
         const statusListJwt = await this.fetchStatusListJwt(agentContext, uri)
         fetchedStatusListUris?.set(statusListJwt, uri)

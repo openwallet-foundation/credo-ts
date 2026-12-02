@@ -125,10 +125,11 @@ describe.each<Format>(['cwt', 'jwt'])('mdoc status list cache with a %s status l
         'Content-Type': typeof token === 'string' ? MediaTypes.StatusListJwt : MediaTypes.StatusListCwt,
       })
 
-  const cacheKey = (uri: string) =>
-    `token-status-list:${format === 'cwt' ? 'statusListCwt' : 'statusListJwt'}:v1:${uri}`
-  const cacheValue = (token: string | Uint8Array) =>
-    typeof token === 'string' ? token : TypedArrayEncoder.toBase64Url(token)
+  const cacheKey = (uri: string) => `token-status-list:v1:cwt,jwt:${uri}`
+  const cacheValue = (token: string | Uint8Array) => ({
+    format,
+    token: typeof token === 'string' ? token : TypedArrayEncoder.toBase64Url(token),
+  })
 
   const getCached = (testAgent: Agent, uri: string) =>
     testAgent.context.resolve(CacheModuleConfig).cache.get(testAgent.context, cacheKey(uri), { scope: 'global' })
@@ -265,6 +266,18 @@ describe.each<Format>(['cwt', 'jwt'])('mdoc status list cache with a %s status l
       error: 'No trusted certificate was found while validating the X.509 chain',
     })
     expect(scope.isDone()).toBe(false)
+  })
+
+  test('removeCachedTokenStatusList removes the status list an mdoc verification cached', async () => {
+    const certificate = await createCertificate(agent)
+    const { uri, token } = await createStatusList(agent, 'mdoc-removed', certificate)
+    const mdoc = await signMdoc(agent, certificate, uri)
+
+    mockStatusList(uri, token)
+    expect(await verifyMdoc(agent, mdoc, [certificate])).toEqual({ isValid: true })
+
+    await agent.context.resolve(TokenStatusListApi).removeCachedTokenStatusList({ uri })
+    expect(await getCached(agent, uri)).toBeNull()
   })
 
   test('Mdoc.verify fetches the status list for every verification with statusListCacheExpirySeconds 0', async () => {

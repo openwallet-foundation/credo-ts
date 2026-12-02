@@ -31,6 +31,10 @@ export type MdocVerifyOptions = {
   now?: Date
 }
 
+export type MdocRemoveCachedIdentifierListOptions = {
+  uri: string
+}
+
 export type MdocDeleteVerificationSessionOptions = {
   /**
    * Also delete the ephemeral session key created for the session. The key is not deleted at any
