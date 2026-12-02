@@ -14,9 +14,11 @@ import type { DidCommEnvelopeKey, EnvelopeKeys } from '../DidCommEnvelopeService
 import type { DidCommMessage } from '../DidCommMessage'
 import { DidCommModuleConfig } from '../DidCommModuleConfig'
 import { DidCommConnectionMetadataKeys } from '../modules/connections/repository/DidCommConnectionMetadataTypes'
+import { getDidPeer4Addressing } from '../modules/connections/services/didPeer4ShortForm'
 import {
   findOwnKeyAgreementKey,
   toAbsoluteDidUrl,
+  toDidUrlOfDid,
   toKeyAgreement,
   toKeyAgreementDidUrl,
 } from '../modules/connections/services/helpers'
@@ -107,7 +109,15 @@ export class DidCommV2Envelope implements DidCommEnvelope<'v2'> {
     options?: DidCommPackOptions
   ): Promise<DidCommEncryptedMessage> {
     const v2Keys = this.toV2EnvelopeKeys(keys)
-    const plaintext = this.buildPlaintext(message, v2Keys, options?.connection)
+    const { ourDid, theirDid, to } = getDidPeer4Addressing(options?.connection)
+    if (ourDid) v2Keys.senderKeySkid = toDidUrlOfDid(v2Keys.senderKeySkid, ourDid)
+    if (theirDid) {
+      v2Keys.recipients = v2Keys.recipients.map((recipient) => ({
+        ...recipient,
+        kid: toDidUrlOfDid(recipient.kid, theirDid),
+      }))
+    }
+    const plaintext = this.buildPlaintext(message, v2Keys, options?.connection, to)
 
     agentContext.config.logger.debug('Raw DIDComm v2 plaintext (on-wire format, before encrypt)', {
       id: plaintext.id,
@@ -164,7 +174,9 @@ export class DidCommV2Envelope implements DidCommEnvelope<'v2'> {
   private buildPlaintext(
     message: DidCommMessage,
     keys: DidCommV2PackKeys,
-    connection?: DidCommPackOptions['connection']
+    connection?: DidCommPackOptions['connection'],
+    /** The forms of the DID of the peer that `to` gets, when they are not the form of the connection */
+    to?: string[]
   ): DidCommV2PlaintextMessage {
     // `theirDid` can be empty on the record but still present in the tags right after a rotation.
     const tagsTheirDid = connection?.getTags().theirDid
@@ -177,7 +189,7 @@ export class DidCommV2Envelope implements DidCommEnvelope<'v2'> {
       // from MUST match the skid, byte for byte for a strict peer, so it never takes another did:peer:4 form
       // from the connection: https://identity.foundation/didcomm-messaging/spec/v2.1/#message-layer-addressing-consistency
       from: skidDid,
-      to: theirDid ? [theirDid] : undefined,
+      to: to ?? (theirDid ? [theirDid] : undefined),
       fromPrior: connection?.metadata.get(DidCommConnectionMetadataKeys.DidRotateV2)?.fromPriorJwt,
     })
 
@@ -202,13 +214,21 @@ export class DidCommV2Envelope implements DidCommEnvelope<'v2'> {
       throw new CredoError('No matching recipient key found for DIDComm v2 message')
     }
     const { recipientKey, matchedKid } = resolved
+    // A kid or a skid can name a did:peer:4 by its short form. The rest of the agent gets the form of the
+    // stored record, which is the long form, so that it finds the connection of the two DIDs.
+    const recipientDid = resolved.recipientDid ?? matchedKid.split('#')[0]
 
+    let resolvedSenderDid: string | undefined
     const { plaintext, senderKey, senderKid } = await this.envelopeService.unpack(agentContext, encryptedMessage, {
       recipientKey,
       matchedKid,
-      resolveSenderKey: (skid) => this.keyResolver.resolveSenderKey(agentContext, skid),
+      resolveSenderKey: async (skid) => {
+        const sender = await this.keyResolver.resolveSender(agentContext, skid)
+        resolvedSenderDid = sender?.did
+        return sender?.publicJwk ?? null
+      },
     })
-    const senderDid = senderKid?.split('#')[0]
+    const senderDid = senderKid ? (resolvedSenderDid ?? senderKid.split('#')[0]) : undefined
 
     // Sign-then-encrypt: the decrypted bytes are a JWS. Verify it and use the inner plaintext.
     let unwrapped: DidCommV2PlaintextMessage = plaintext
@@ -240,6 +260,16 @@ export class DidCommV2Envelope implements DidCommEnvelope<'v2'> {
 
     this.warnIfNotAddressedToUs(agentContext, unwrapped.to, matchedKid)
 
+    const toInRecordForm = Array.isArray(unwrapped.to)
+      ? [
+          ...new Set(
+            unwrapped.to.map((entry) =>
+              typeof entry === 'string' && areEquivalentDidPeer4Forms(entry, recipientDid) ? recipientDid : entry
+            )
+          ),
+        ]
+      : unwrapped.to
+
     agentContext.config.logger.debug('Raw DIDComm v2 plaintext (on-wire format, before normalization)', {
       id: unwrapped.id,
       type: unwrapped.type,
@@ -251,11 +281,15 @@ export class DidCommV2Envelope implements DidCommEnvelope<'v2'> {
     agentContext.config.logger.debug('Unpacked DIDComm v2 message', { type: unwrapped.type })
 
     return {
-      plaintextMessage: normalizeV2PlaintextToV1(unwrapped, agentContext.config.logger),
+      plaintextMessage: normalizeV2PlaintextToV1(
+        { ...unwrapped, from: authenticatedSenderDid ?? unwrapped.from, to: toInRecordForm },
+        agentContext.config.logger
+      ),
       senderKey: senderKey ?? undefined,
       recipientKey,
       authenticatedSenderDid,
-      recipientDid: matchedKid.split('#')[0],
+      recipientDid,
+      wireTo: Array.isArray(unwrapped.to) ? unwrapped.to.filter((entry) => typeof entry === 'string') : undefined,
     }
   }
 
@@ -284,7 +318,22 @@ export class DidCommV2Envelope implements DidCommEnvelope<'v2'> {
     agentContext.config.logger.info(
       `Verified DIDComm v2 signed message of type '${plaintext.type}' from '${plaintext.from}'`
     )
-    return { plaintextMessage: normalizeV2PlaintextToV1(plaintext, agentContext.config.logger), signerDid }
+
+    // As for an encrypted message, the rest of the agent gets a did:peer:4 in the form of its stored record.
+    // No kid names the recipient of a signed message, so the store tells which entries of `to` it holds.
+    const to = Array.isArray(plaintext.to)
+      ? [
+          ...new Set(
+            await Promise.all(
+              plaintext.to.map((entry) =>
+                typeof entry === 'string' ? this.keyResolver.toRecordFormDid(agentContext, entry) : entry
+              )
+            )
+          ),
+        ]
+      : plaintext.to
+
+    return { plaintextMessage: normalizeV2PlaintextToV1({ ...plaintext, to }, agentContext.config.logger), signerDid }
   }
 
   /**
@@ -297,18 +346,20 @@ export class DidCommV2Envelope implements DidCommEnvelope<'v2'> {
     agentContext: AgentContext,
     signedMessage: DidCommV2SignedMessageWire
   ): Promise<{ plaintext: DidCommV2PlaintextMessage; signerDid: string }> {
-    const dids = agentContext.dependencyManager.resolve(DidsApi)
-
+    // A kid can name a did:peer:4 by its short form. The signer DID has the form of the stored record
+    let signerDid: string | undefined
     const { plaintext, signers } = await this.envelopeService.verifySignedMessage(agentContext, signedMessage, {
       resolveSignerJwk: async (kid) => {
-        const signerDid = kid.split('#')[0]
-        const didDocument = await dids.resolveDidDocument(signerDid)
-        const verificationMethod = didDocument.dereferenceKey(kid, ['authentication'])
+        const resolved = await this.keyResolver.resolveDidDocument(agentContext, kid.split('#')[0])
+        signerDid = resolved.did
+        const verificationMethod = resolved.didDocument.dereferenceKey(toDidUrlOfDid(kid, resolved.did), [
+          'authentication',
+        ])
         return getPublicJwkFromVerificationMethod(verificationMethod)
       },
     })
 
-    return { plaintext, signerDid: signers[0].kid.split('#')[0] }
+    return { plaintext, signerDid: signerDid ?? signers[0].kid.split('#')[0] }
   }
 
   // ── Return routing ────────────────────────────────────────────────────
@@ -427,7 +478,8 @@ function assertAuthcryptFrom(from: unknown, senderDid: string): string {
   if (!areEquivalentDidPeer4Forms(from, senderDid)) {
     throw new CredoError(`DIDComm v2 plaintext 'from' (${from}) does not match the authcrypt sender '${senderDid}'`)
   }
-  return from
+  // The form of the stored record, when `from` and `skid` name a did:peer:4 by its short form
+  return senderDid
 }
 
 function isAddressedTo(to: unknown, matchedKid: string): boolean {
