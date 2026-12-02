@@ -52,6 +52,22 @@ describe('did:peer:4 short form state', () => {
     expect(getDidPeer4Addressing(connection)).toEqual(step1)
   })
 
+  test('a message that names our DID by only the long form takes the acknowledgement back', async () => {
+    const connection = createConnection({ theirDid: longDid('b'), ourDid: longDid('a') })
+
+    // No `to`, or the long form of an earlier DID of ours, tells nothing about our current DID
+    expect(await updateDidPeer4ShortFormState(agentContext, connection, undefined)).toBe(false)
+    expect(await updateDidPeer4ShortFormState(agentContext, connection, [longDid('c')])).toBe(false)
+    expect(getDidPeer4Addressing(connection)).toEqual(step2)
+
+    expect(await updateDidPeer4ShortFormState(agentContext, connection, [longDid('a')])).toBe(true)
+    expect(getDidPeer4Addressing(connection)).toEqual(step1)
+
+    // The peer stores our DID again and acknowledges it
+    expect(await updateDidPeer4ShortFormState(agentContext, connection, [longDid('a'), shortDid('a')])).toBe(true)
+    expect(getDidPeer4Addressing(connection)).toEqual(step2)
+  })
+
   test('a rotation of one of the DIDs makes the state stale', () => {
     const connection = createConnection({ theirDid: longDid('b'), ourDid: longDid('a') })
     expect(getDidPeer4Addressing(connection)).toEqual(step2)

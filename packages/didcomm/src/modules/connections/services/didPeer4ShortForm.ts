@@ -38,6 +38,9 @@ const RECEIVED_DID_RECORD_ID_NAMESPACE = 'a2f0c6f4-0f4c-4d5e-9d53-6a1c2d0f7b11'
  * 2. The peer names our current DID by its short form in `to`. That is its acknowledgement: it has stored
  *    our DID and reads short forms. From then on `from`, `skid`, `kid` and `to` have only the short form.
  *
+ * A peer can lose our DID after its acknowledgement, for example when it restores an earlier copy of its
+ * storage. It then names our DID by only the long form again, and we go back to step 1.
+ *
  * @returns the forms that a message for the peer of the connection uses. A field that is not there keeps
  * the form that the message has without this function.
  */
@@ -86,11 +89,17 @@ export async function updateDidPeer4ShortFormState(
     await storeReceivedPeerDid(agentContext, theirDid)
     next.theirDid = theirDid
   }
-  // The acknowledgement is the short form of our current DID in `to`. The long form does not tell that the
-  // peer reads short forms, and a message that the peer sent before a rotation of our DID names the earlier DID.
-  const acknowledged =
-    did !== undefined && wireTo?.some((to) => isShortFormDidPeer4(to) && areEquivalentDidPeer4Forms(to, did))
-  if (acknowledged && state.ourDid !== did) next.ourDid = did
+  // The acknowledgement is the short form of our current DID in `to`. A message that the peer sent before a
+  // rotation of our DID names the earlier DID, so it changes nothing.
+  const forms = did ? (wireTo ?? []).filter((to) => areEquivalentDidPeer4Forms(to, did)) : []
+  if (forms.some(isShortFormDidPeer4)) {
+    next.ourDid = did
+  } else if (forms.length > 0 && state.ourDid === did) {
+    // Only the long form: the peer does not hold our DID now, and it drops a message with our short form.
+    // A message that the peer sent before its acknowledgement has the same effect when it arrives late.
+    // That costs only the long form until the next message of the peer.
+    next.ourDid = undefined
+  }
 
   if (next.theirDid === state.theirDid && next.ourDid === state.ourDid) return false
 
