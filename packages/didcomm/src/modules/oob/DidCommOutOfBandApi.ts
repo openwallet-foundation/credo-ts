@@ -185,6 +185,18 @@ export class DidCommOutOfBandApi {
    * @returns out-of-band record
    */
   public async createInvitation(config: CreateOutOfBandInvitationConfig = {}): Promise<DidCommOutOfBandRecord> {
+    // The response to an invitation takes the invitation id as its pthid, so an attached message cannot name another parent
+    const messageWithParentThread = config.messages?.find((message) => message.thread?.parentThreadId)
+    if (messageWithParentThread) {
+      throw new CredoError(
+        `Message ${messageWithParentThread.id} has parent thread id ${messageWithParentThread.thread?.parentThreadId}. A message attached to an out-of-band invitation cannot have a parent thread id, because the invitation is its parent thread.`
+      )
+    }
+
+    return this.createInvitationRecord(config)
+  }
+
+  private async createInvitationRecord(config: CreateOutOfBandInvitationConfig): Promise<DidCommOutOfBandRecord> {
     const handshake = config.handshake ?? true
     const hasMessages = (config.messages && config.messages.length > 0) || false
     const hasAppendedAttachments = (config.appendedAttachments && config.appendedAttachments.length > 0) || false
@@ -265,11 +277,15 @@ export class DidCommOutOfBandApi {
     } else {
       const routing = config.routing ?? (await this.routingService.getRouting(this.agentContext, {}))
       mediatorId = routing?.mediatorId
+      Kms.checkKmsKeyReferences(this.agentContext, [
+        { keyId: routing.recipientKey.keyId, backend: routing.recipientKey.kmsBackend },
+      ])
 
       services = routingToServices(routing).map((service) => {
         // Store the key id for the recipient key
         invitationInlineServiceKeys.push({
           kmsKeyId: routing.recipientKey.keyId,
+          kmsBackend: routing.recipientKey.kmsBackend,
           recipientKeyFingerprint: routing.recipientKey.fingerprint,
         })
         return new OutOfBandDidCommService({
@@ -442,7 +458,8 @@ export class DidCommOutOfBandApi {
     routing?: DidCommRouting
   }): Promise<{ message: Message; invitationUrl: string; outOfBandRecord: DidCommOutOfBandRecord }> {
     // Legacy connectionless uses v1 ~service (recipientKeys); v2 OOB format does not map to it.
-    const outOfBandRecord = await this.createInvitation({
+    // No invitation id is sent, so the message can keep its own parent thread id.
+    const outOfBandRecord = await this.createInvitationRecord({
       messages: [config.message],
       routing: config.routing,
       didCommVersion: 'v1',
@@ -657,11 +674,16 @@ export class DidCommOutOfBandApi {
     // we need to store the routing, so it can be used when we send the first message in response to this invitation
     if (routing && (isConnectionless || !autoAcceptInvitation)) {
       this.logger.debug('Storing routing for out of band invitation.')
+      Kms.checkKmsKeyReferences(this.agentContext, [
+        { keyId: routing.recipientKey.keyId, backend: routing.recipientKey.kmsBackend },
+      ])
       outOfBandRecord.metadata.set(DidCommOutOfBandRecordMetadataKeys.RecipientRouting, {
         recipientKeyFingerprint: routing.recipientKey.fingerprint,
         recipientKeyId: routing.recipientKey.keyId,
+        recipientKmsBackend: routing.recipientKey.kmsBackend,
         keyAgreementKeyFingerprint: routing.keyAgreementKey?.fingerprint,
         keyAgreementKeyId: routing.keyAgreementKey?.keyId,
+        keyAgreementKmsBackend: routing.keyAgreementKey?.kmsBackend,
         routingKeyFingerprints: (routing.routingKeys ?? []).map((key) => key.fingerprint),
         endpoints: routing.endpoints,
         mediatorId: routing.mediatorId,
@@ -755,6 +777,7 @@ export class DidCommOutOfBandApi {
         recipientRouting.recipientKeyFingerprint
       ) as Kms.PublicJwk<Kms.Ed25519PublicJwk>
       recipientPublicJwk.keyId = recipientRouting.recipientKeyId ?? recipientPublicJwk.legacyKeyId
+      recipientPublicJwk.kmsBackend = recipientRouting.recipientKmsBackend
 
       // Restore the independent keyAgreement key (X25519 or P-256) from metadata if available.
       let keyAgreementKey: DidCommV2KeyAgreementJwk | undefined
@@ -763,6 +786,7 @@ export class DidCommOutOfBandApi {
           recipientRouting.keyAgreementKeyFingerprint
         ) as DidCommV2KeyAgreementJwk
         keyAgreementKey.keyId = recipientRouting.keyAgreementKeyId ?? keyAgreementKey.legacyKeyId
+        keyAgreementKey.kmsBackend = recipientRouting.keyAgreementKmsBackend
       }
 
       const baseRouting = {
@@ -1160,6 +1184,12 @@ export class DidCommOutOfBandApi {
   private ensureParentThreadId(outOfBandRecord: DidCommOutOfBandRecord, plaintextMessage: DidCommPlaintextMessage) {
     const legacyInvitationMetadata = outOfBandRecord.metadata.get(DidCommOutOfBandRecordMetadataKeys.LegacyInvitation)
 
+    // If the invitation is created from a legacy connectionless invitation, we don't need to set the pthid
+    // as that's not expected, and it's generated on our side only. The message keeps the pthid it came with.
+    if (legacyInvitationMetadata?.legacyInvitationType === DidCommInvitationType.Connectionless) {
+      return
+    }
+
     // We need to set the parent thread id to the invitation id, according to RFC 0434.
     // So if it already has a pthid and it is not the same as the invitation id, we throw an error
     if (
@@ -1169,12 +1199,6 @@ export class DidCommOutOfBandApi {
       throw new CredoError(
         `Out of band invitation requests~attach message contains parent thread id ${plaintextMessage['~thread'].pthid} that does not match the invitation id ${outOfBandRecord.outOfBandInvitation.id}`
       )
-    }
-
-    // If the invitation is created from a legacy connectionless invitation, we don't need to set the pthid
-    // as that's not expected, and it's generated on our side only
-    if (legacyInvitationMetadata?.legacyInvitationType === DidCommInvitationType.Connectionless) {
-      return
     }
 
     if (!plaintextMessage['~thread']) {

@@ -7,7 +7,10 @@ import {
 } from '@openid4vc/oauth2'
 import { addSecondsToDate } from '@openid4vc/utils'
 import type { NextFunction, Response, Router } from 'express'
-import type { OpenId4VciCredentialConfigurationsSupportedWithFormats } from '../../shared'
+import type {
+  OpenId4VciChainedAuthorizationServerDpopPolicy,
+  OpenId4VciCredentialConfigurationsSupportedWithFormats,
+} from '../../shared'
 import {
   getAllowedAndRequestedScopeValues,
   getCredentialConfigurationsSupportedForScopes,
@@ -112,8 +115,8 @@ export async function handlePushedAuthorizationRequest(
     dpop: {
       ...parsedAuthorizationRequest.dpop,
       allowedSigningAlgs: internalAuthorizationServerMetadata.dpop_signing_alg_values_supported,
-      // First session config, fall back to global config
-      required: issuanceSession.dpop?.required ?? config.dpopRequired,
+      // A per-session DPoP setting takes precedence over the global authorization request requirement.
+      required: (issuanceSession.dpop?.required ?? config.dpopRequired) === true,
     },
   })
 
@@ -216,6 +219,7 @@ export async function handlePushedAuthorizationRequest(
   let scopes: string[] = []
   let additionalRequestPayload: Record<string, unknown> | undefined
   let redirectUris: string[] | undefined = authorizationServerConfig.redirectUris
+  let dpopPolicy: OpenId4VciChainedAuthorizationServerDpopPolicy | undefined
 
   if (config.getChainedAuthorizationRequestParameters) {
     const dynamicConfiguration = await config.getChainedAuthorizationRequestParameters({
@@ -228,6 +232,7 @@ export async function handlePushedAuthorizationRequest(
     scopes = dynamicConfiguration.scopes
     additionalRequestPayload = dynamicConfiguration.additionalPayload
     redirectUris = dynamicConfiguration.redirectUris
+    dpopPolicy = dynamicConfiguration.dpopPolicy
   } else {
     try {
       scopes = openId4VcIssuerService.getStaticChainedAuthorizationScopes({
@@ -264,6 +269,7 @@ export async function handlePushedAuthorizationRequest(
     chainedAuthorizationServerConfig: authorizationServerConfig,
     authorizationServerMetadata,
     createKey: true,
+    policy: dpopPolicy,
   })
 
   // A key created for this request is deleted if the request fails, so it isn't orphaned
@@ -331,7 +337,9 @@ export async function handlePushedAuthorizationRequest(
   } catch (error) {
     if (createdDpopKey) {
       try {
-        await agentContext.resolve(Kms.KeyManagementApi).deleteKey({ keyId: createdDpopKey.keyId })
+        await agentContext
+          .resolve(Kms.KeyManagementApi)
+          .deleteKey({ keyId: createdDpopKey.keyId, backend: createdDpopKey.kmsBackend })
       } catch (cleanupError) {
         agentContext.config.logger.error('Failed to delete DPoP key after the pushed authorization request failed', {
           keyId: createdDpopKey.keyId,

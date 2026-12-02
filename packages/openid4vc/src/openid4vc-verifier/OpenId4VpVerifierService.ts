@@ -31,6 +31,7 @@ import {
   type MdocSupportedSignatureAlgorithm,
   mapNonEmptyArray,
   type NonEmptyArray,
+  parseX5c,
   type Query,
   type QueryOptions,
   SdJwtVcApi,
@@ -46,7 +47,6 @@ import {
   W3cJwtVerifiablePresentation,
   W3cV2CredentialService,
   W3cV2SdJwtVerifiablePresentation,
-  X509Certificate,
   X509ModuleConfig,
   X509Service,
 } from '@credo-ts/core'
@@ -72,7 +72,11 @@ import type {
 } from '../shared/index'
 import { storeActorIdForContextCorrelationId } from '../shared/router'
 import { getSdJwtVcTransactionDataHashes } from '../shared/transactionData'
-import { credoJwtIssuerToOpenId4VcJwtIssuer, dcqlCredentialQueryToPresentationFormat } from '../shared/utils'
+import {
+  credoJwtIssuerToOpenId4VcJwtIssuer,
+  dcqlCredentialQueryToPresentationFormat,
+  getPublishedJwk,
+} from '../shared/utils'
 import { OpenId4VcVerificationSessionFinishedError } from './OpenId4VcVerificationSessionFinishedError'
 import { OpenId4VcVerificationSessionState } from './OpenId4VcVerificationSessionState'
 import {
@@ -204,12 +208,12 @@ export class OpenId4VpVerifierService {
       )
     }
 
-    if (options.verifierInfo) {
-      const queryIds =
-        options?.dcql?.query.credentials.map(({ id }) => id) ??
-        options?.presentationExchange?.definition.input_descriptors.map(({ id }) => id) ??
-        []
+    const queryIds =
+      options.dcql?.query.credentials.map(({ id }) => id) ??
+      options.presentationExchange?.definition.input_descriptors.map(({ id }) => id) ??
+      []
 
+    if (options.verifierInfo) {
       const hasValidCredentialIds = options.verifierInfo.every(
         (vi) => !vi.credential_ids || vi.credential_ids.every((credentialId) => queryIds.includes(credentialId))
       )
@@ -219,6 +223,18 @@ export class OpenId4VpVerifierService {
           'Verifier info (attestations) were provided, but the verifier info used credential ids that are not present in the query'
         )
       }
+    }
+
+    const unknownCredentialIdErrors = (options.transactionData ?? []).flatMap((entry, index) => {
+      const unknownCredentialIds = entry.credential_ids.filter((credentialId) => !queryIds.includes(credentialId))
+      return unknownCredentialIds.length > 0
+        ? [`entry with index ${index} references ${unknownCredentialIds.map((id) => `'${id}'`).join(', ')}`]
+        : []
+    })
+    if (unknownCredentialIdErrors.length > 0) {
+      throw new CredoError(
+        `Transaction data references credential ids that are not present in the query: ${unknownCredentialIdErrors.join('; ')}.`
+      )
     }
 
     const authorizationRequestId = utils.uuid()
@@ -305,7 +321,7 @@ export class OpenId4VpVerifierService {
         ? clientIdPrefix
         : undefined
 
-    const client_metadata = await this.getClientMetadata(agentContext, {
+    const { clientMetadata: client_metadata, responseEncryptionKey } = await this.getClientMetadata(agentContext, {
       responseMode,
       verifier: options.verifier,
       authorizationResponseUrl,
@@ -373,6 +389,7 @@ export class OpenId4VpVerifierService {
       createdAt,
       expiresAt,
       openId4VpVersion: version,
+      responseEncryptionKey,
     })
     for (const [key, value] of Object.entries(options.recordMetadata ?? {})) {
       verificationSession.metadata.set(key, value)
@@ -442,13 +459,24 @@ export class OpenId4VpVerifierService {
 
     const { authorizationResponse, verificationSession, origin } = options
     let parsedAuthorizationResponse: ParsedOpenid4vpAuthorizationResponse | undefined
+    const { responseEncryptionKey } = verificationSession
+    const authorizationRequestPayload = verificationSession.requestPayload
+    // The thumbprint `kid` the request published for `responseEncryptionKey`
+    const responseEncryptionKid = authorizationRequestPayload.client_metadata?.jwks?.keys.find(
+      (key) => key.use === 'enc'
+    )?.kid
 
     try {
       parsedAuthorizationResponse = await openid4vpVerifier.parseOpenid4vpAuthorizationResponse({
         authorizationResponse,
         origin,
-        authorizationRequestPayload: verificationSession.requestPayload,
-        callbacks: getOid4vcCallbacks(agentContext),
+        authorizationRequestPayload,
+        callbacks: getOid4vcCallbacks(agentContext, {
+          decryptionKeys:
+            responseEncryptionKey && responseEncryptionKid
+              ? { [responseEncryptionKid]: responseEncryptionKey }
+              : undefined,
+        }),
       })
 
       if (parsedAuthorizationResponse.jarm && parsedAuthorizationResponse.jarm.type !== JarmMode.Encrypted) {
@@ -984,12 +1012,12 @@ export class OpenId4VpVerifierService {
       dcqlQuery?: DcqlQuery
       version: NonNullable<OpenId4VpCreateAuthorizationRequestOptions['version']>
     }
-  ): Promise<ClientMetadata> {
+  ): Promise<{ clientMetadata: ClientMetadata; responseEncryptionKey?: Kms.KmsKeyReference }> {
     const { responseMode, verifier } = options
 
     const signatureSuiteRegistry = agentContext.resolve(SignatureSuiteRegistry)
     const kms = agentContext.resolve(Kms.KeyManagementApi)
-    const supportedAlgs = kms.supportedJwaSignatureAlgorithms() as [
+    const supportedAlgs = kms.supportedJwaSignatureAlgorithms({ operation: 'verify' }) as [
       Kms.KnownJwaSignatureAlgorithm,
       ...Kms.KnownJwaSignatureAlgorithm[],
     ]
@@ -1001,10 +1029,12 @@ export class OpenId4VpVerifierService {
 
     type JarmEncryptionJwk = Kms.Jwk & { kid: string; use: 'enc'; alg: 'ECDH-ES' }
     let jarmEncryptionJwk: JarmEncryptionJwk | undefined
+    let responseEncryptionKey: Kms.KmsKeyReference | undefined
 
     if (isJarmResponseMode(responseMode)) {
       const key = await kms.createKey({ type: { crv: 'P-256', kty: 'EC' } })
-      jarmEncryptionJwk = { ...key.publicJwk, use: 'enc', alg: 'ECDH-ES' }
+      jarmEncryptionJwk = { ...getPublishedJwk(key.publicJwk), use: 'enc', alg: 'ECDH-ES' }
+      responseEncryptionKey = { keyId: key.keyId, kmsBackend: key.backend }
     }
 
     const jarmClientMetadata:
@@ -1036,7 +1066,7 @@ export class OpenId4VpVerifierService {
 
     const dcqlQueryFormats = new Set(options.dcqlQuery?.credentials.map((c) => c.format))
 
-    return {
+    const clientMetadata: ClientMetadata = {
       ...jarmClientMetadata,
       ...verifier.clientMetadata,
 
@@ -1122,6 +1152,8 @@ export class OpenId4VpVerifierService {
             },
           }),
     }
+
+    return { clientMetadata, responseEncryptionKey }
   }
 
   private decodePresentation(
@@ -1233,15 +1265,14 @@ export class OpenId4VpVerifierService {
         // `trustedIssuers` undefined and let `sdJwtVcApi.verify` surface the unsupported-issuer error.
         let trustedIssuers: TrustedIssuer[] | undefined
         if (issuer) {
+          const signer =
+            issuer.method === 'x5c'
+              ? ({ method: 'x509', certificateChain: parseX5c(agentContext, issuer.x5c) } as const)
+              : ({ method: 'did', didUrl: issuer.didUrl } as const)
+
           trustedIssuers = (
             await TrustedIssuerContext.getTrustedIssuersForVerification(agentContext, {
-              signer:
-                issuer.method === 'x5c'
-                  ? {
-                      method: 'x509',
-                      certificateChain: issuer.x5c,
-                    }
-                  : { method: 'did', didUrl: issuer.didUrl },
+              signer,
               verification: {
                 type: 'openId4VpCredential',
                 credential: sdJwtVc,
@@ -1251,10 +1282,10 @@ export class OpenId4VpVerifierService {
             })
           )?.trustedIssuers
 
-          if (!trustedIssuers && issuer.method === 'x5c') {
+          if (!trustedIssuers && signer.method === 'x509') {
             const legacyTrustedCertificates =
               (await x509Config.getTrustedCertificatesForVerification?.(agentContext, {
-                certificateChain: issuer.x5c,
+                certificateChain: signer.certificateChain,
                 verification: {
                   type: 'credential',
                   credential: sdJwtVc,
@@ -1269,7 +1300,7 @@ export class OpenId4VpVerifierService {
         }
 
         const verificationResult = await sdJwtVcApi.verify({
-          compactSdJwtVc: presentation,
+          sdJwtVc,
           keyBinding: {
             audience: options.audience,
             nonce: options.nonce,
@@ -1294,7 +1325,7 @@ export class OpenId4VpVerifierService {
           const mdoc = new Mdoc(documentResponse.deviceResponse.documents![0].issuerSigned)
 
           const certificateChain = mdoc.issuerSignedCertificateChain.map((cert) =>
-            X509Certificate.fromRawCertificate(cert)
+            X509Service.parseCertificate(agentContext, { encodedCertificate: cert })
           )
 
           const trustedCertificates =
@@ -1432,7 +1463,7 @@ export class OpenId4VpVerifierService {
         presentation: verifiablePresentation,
       }
     } catch (error) {
-      agentContext.config.logger.warn('Error occurred during verification of presentation', {
+      agentContext.config.logger.debug('Error occurred during verification of presentation', {
         error,
       })
       return {
