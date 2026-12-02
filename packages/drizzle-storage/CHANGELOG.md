@@ -1,5 +1,21 @@
 # @credo-ts/drizzle-storage
 
+## 0.7.6
+
+### Patch Changes
+
+- 231037f: Fixed storing DIDComm proof exchange records in Postgres. The `state` column of the `DidcommProofExchange` table used the role enum, so every insert was rejected. A new migration changes the column to the state enum, apply it with the drizzle storage migrations. SQLite was not affected.
+- Updated dependencies [9863c11]
+- Updated dependencies [406ffa8]
+  - @credo-ts/core@0.7.6
+  - @credo-ts/openid4vc@0.7.6
+  - @credo-ts/action-menu@0.7.6
+  - @credo-ts/anoncreds@0.7.6
+  - @credo-ts/didcomm@0.7.6
+  - @credo-ts/drpc@0.7.6
+  - @credo-ts/question-answer@0.7.6
+  - @credo-ts/tenants@0.7.6
+
 ## 0.7.5
 
 ### Patch Changes
