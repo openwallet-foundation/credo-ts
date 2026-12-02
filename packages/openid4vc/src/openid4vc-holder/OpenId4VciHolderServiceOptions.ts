@@ -158,6 +158,11 @@ export interface OpenId4VciSendNotificationOptions {
    */
   notificationEvent: OpenId4VciNotificationEvent
 
+  /**
+   * Human readable description of the event, sent as `event_description`
+   */
+  eventDescription?: string
+
   dpop?: OpenId4VciDpopRequestOptions
 }
 

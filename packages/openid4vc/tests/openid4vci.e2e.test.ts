@@ -545,6 +545,7 @@ pUGCFdfNLQIgHGSa5u5ZqUtCrnMiaEageO71rjzBlov0YUH4+6ELioY=
         metadata: resolvedCredentialOffer.metadata,
         notificationId,
         notificationEvent,
+        eventDescription: 'Credential stored',
       })
     await sendNotification('credential_accepted')
     await sendNotification('credential_accepted')
@@ -558,7 +559,12 @@ pUGCFdfNLQIgHGSa5u5ZqUtCrnMiaEageO71rjzBlov0YUH4+6ELioY=
       issuanceSession.id
     )
     expect(notifiedIssuanceSession.notifications).toEqual([
-      { notificationId, credentialConfigurationId: 'universityDegree', event: 'credential_accepted' },
+      {
+        notificationId,
+        credentialConfigurationId: 'universityDegree',
+        event: 'credential_accepted',
+        eventDescription: 'Credential stored',
+      },
     ])
 
     await expect(

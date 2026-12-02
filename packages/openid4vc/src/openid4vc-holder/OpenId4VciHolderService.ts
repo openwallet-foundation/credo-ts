@@ -274,6 +274,7 @@ export class OpenId4VciHolderService {
       issuerMetadata: options.metadata,
       notification: {
         event: options.notificationEvent,
+        eventDescription: options.eventDescription,
         notificationId: options.notificationId,
       },
     })
