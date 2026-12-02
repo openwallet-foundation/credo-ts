@@ -414,6 +414,17 @@ pUGCFdfNLQIgHGSa5u5ZqUtCrnMiaEageO71rjzBlov0YUH4+6ELioY=
     const firstSdJwtVcTenant1 = (deferredCredentialResponse.credentials[0].record as SdJwtVcRecord).firstCredential
     expect(firstSdJwtVcTenant1.payload.vct).toEqual('UniversityDegreeCredential')
 
+    // The issuer rejects a notification id it didn't store with invalid_notification_id
+    const notificationId = deferredCredentialResponse.credentials[0].notificationId
+    if (!notificationId) throw new Error('Expected notification id')
+    await holderTenant.openid4vc.holder.sendNotification({
+      accessToken: refreshTokenTenant.accessToken,
+      dpop: deferredCredentialResponse.dpop,
+      metadata: resolvedCredentialOffer.metadata,
+      notificationId,
+      notificationEvent: 'credential_accepted',
+    })
+
     await holderTenant.endSession()
     clearNock()
   })
