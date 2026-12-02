@@ -645,12 +645,19 @@ export class MdocDcApiService {
 
   /**
    * Create the device response for a request resolved with {@link MdocDcApiService.resolveDeviceRequest}
-   * (wallet side). It is not encrypted, as the application encrypts it for its session.
+   * (wallet side). It is not encrypted, as the application encrypts it for its session. The response
+   * is authenticated with a device signature; device MAC is not yet supported.
    */
   public async createDeviceResponse(
     agentContext: AgentContext,
     options: MdocCreateDeviceResponseOptions
   ): Promise<MdocDeviceResponse> {
+    // Checked before the credentials are used, so an unsupported mode does not use up an instance.
+    const deviceAuth = options.deviceAuth ?? 'signature'
+    if (deviceAuth !== 'signature') {
+      throw new MdocError(`Device authentication '${deviceAuth}' is not supported. Only 'signature' is supported.`)
+    }
+
     const { documents, deviceKeys } = await this.getResponseDocuments(agentContext, options.credentials)
 
     const deviceResponse = await Holder.createDeviceResponseForDeviceRequest(

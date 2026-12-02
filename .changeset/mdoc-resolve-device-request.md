@@ -7,6 +7,7 @@ Add `resolveDeviceRequest` and `createDeviceResponse` to the mdoc module, to ans
 - `resolveDeviceRequest` takes the `DeviceRequest` the application decrypted from its session and the `SessionTranscript` of that session. It verifies the reader authentication of every doc request over the session transcript, checks the reader certificate chains through the same trust layers as the DC API, and matches the doc requests against the stored mdocs. The resolved request has the same `useCases` and `docRequests` as a resolved DC API request, with `deviceRequest` and `sessionTranscript` in place of `origin` and `parsedRequest`.
 - The `getTrustedIssuersForVerification` callback is called with `exchange: { type: 'deviceRequest' }` in the `mdocReaderAuth` verification for these requests.
 - `createDeviceResponse` returns an `MdocDeviceResponse` signed over the session transcript. It is not encrypted, so the application encrypts it for its session. The result of `selectCredentialsForRequest` can be passed to it as is.
+- The response is authenticated with a device signature; device MAC is not yet supported. The new `deviceAuth` option only takes `'signature'` (the default) for now, so device MAC can be added later without a breaking change.
 
 Breaking:
 

@@ -715,6 +715,14 @@ export type MdocDcApiCreateResponseOptions = {
 export type MdocCreateDeviceResponseOptions = {
   resolvedRequest: MdocResolvedDeviceRequest
   credentials: MdocCredentialForRequest[]
+
+  /**
+   * How the device authenticates the response. Only a device signature is supported. Device MAC is
+   * not supported yet, although a proximity session transcript has the `EReaderKey` it needs.
+   *
+   * @default 'signature'
+   */
+  deviceAuth?: 'signature'
 }
 
 export type MdocSelectCredentialsForRequestOptions = {

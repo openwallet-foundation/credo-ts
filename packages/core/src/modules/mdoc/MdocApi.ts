@@ -166,7 +166,8 @@ export class MdocApi {
 
   /**
    * Create the device response for a request resolved with {@link MdocApi.resolveDeviceRequest}. The
-   * response is not encrypted; the application encrypts it for its session.
+   * response is not encrypted; the application encrypts it for its session. The response is
+   * authenticated with a device signature; device MAC is not yet supported.
    */
   public async createDeviceResponse(options: MdocCreateDeviceResponseOptions) {
     return await this.mdocDcApiService.createDeviceResponse(this.agentContext, options)

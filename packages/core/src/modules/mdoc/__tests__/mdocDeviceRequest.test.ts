@@ -25,7 +25,7 @@ import { Mdoc } from '../Mdoc'
 import { MdocError } from '../MdocError'
 import type { MdocResolvedRequest } from '../MdocOptions'
 import { mdocSigningJwk } from '../mdocUtil'
-import { MdocRecord } from '../repository'
+import { MdocRecord, MdocRepository } from '../repository'
 import { iso18013_5_SessionTranscriptBytesHex } from './mdoc.fixtures'
 
 const docType = 'org.iso.18013.5.1.mDL'
@@ -243,6 +243,46 @@ describe('mdoc device request (ISO 18013-5 proximity)', () => {
         sessionTranscriptOptions: { type: 'sessionTranscriptBytes', sessionTranscriptBytes: otherSessionTranscript },
       })
     ).rejects.toThrow(MdocError)
+  })
+
+  test('the device response is authenticated with a device signature', async () => {
+    const resolved = await agent.mdoc.resolveDeviceRequest({
+      deviceRequest: encodeDeviceRequest([
+        DocRequest.create({ itemsRequest: createItemsRequest({ family_name: false }) }),
+      ]),
+      sessionTranscript,
+    })
+
+    const deviceResponse = await agent.mdoc.createDeviceResponse({
+      resolvedRequest: resolved,
+      credentials: [{ docRequestIndex: 0, record: mdocRecord }],
+      deviceAuth: 'signature',
+    })
+
+    const { deviceAuth } = deviceResponse.deviceResponse.documents?.[0].deviceSigned ?? {}
+    expect(deviceAuth?.deviceSignature).toBeDefined()
+    expect(deviceAuth?.deviceMac).toBeUndefined()
+  })
+
+  test('an unsupported device authentication is rejected before the credentials are loaded', async () => {
+    const resolved = await agent.mdoc.resolveDeviceRequest({
+      deviceRequest: encodeDeviceRequest([
+        DocRequest.create({ itemsRequest: createItemsRequest({ family_name: false }) }),
+      ]),
+      sessionTranscript,
+    })
+
+    const getRecord = vi.spyOn(agent.dependencyManager.resolve(MdocRepository), 'getById')
+    await expect(
+      agent.mdoc.createDeviceResponse({
+        resolvedRequest: resolved,
+        credentials: [{ docRequestIndex: 0, record: mdocRecord.id }],
+        // @ts-expect-error device MAC is not supported yet
+        deviceAuth: 'mac',
+      })
+    ).rejects.toThrow(new MdocError("Device authentication 'mac' is not supported. Only 'signature' is supported."))
+    expect(getRecord).not.toHaveBeenCalled()
+    getRecord.mockRestore()
   })
 
   test('a request for an unknown doctype has no matches', async () => {
