@@ -25,7 +25,8 @@ export interface InternalOpenId4VcVerifierModuleConfigOptions {
   /**
    * Called with the verified authorization response, after verification and before the session is
    * updated and the wallet gets its response. When it throws, the session moves to `Error` and the
-   * wallet gets an error response.
+   * wallet gets an error response. It can also be called for a response that then loses to a concurrent response for
+   * the same session.
    *
    * It holds the wallet's request, and no timeout is applied.
    */

@@ -80,7 +80,7 @@ export function configureNotificationEndpoint(router: Router, config: OpenId4VcI
     // For dynamic issuance sessions created for external authorization servers it may occur that multiple
     // sessions use the same "sub", we include the notification id in the query, but a wallet could
     // link cross-session in this case. The same "sub" means the same user, and the authorization server
-    // is trusted. It's the responsiblity of the autohrization server to use fresh "sub" values, or allow
+    // is trusted. It's the responsibility of the authorization server to use fresh "sub" values, or allow
     // the cross-session linking.
     const issuanceSessionRepository = agentContext.dependencyManager.resolve(OpenId4VcIssuanceSessionRepository)
     const issuanceSession = await issuanceSessionRepository.findSingleByQuery(agentContext, {
