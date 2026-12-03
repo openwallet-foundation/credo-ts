@@ -105,6 +105,10 @@ export type FetchTokenStatusListOptions<AcceptedFormats extends TokenStatusListF
   acceptedFormats?: AcceptedFormats[]
 }
 
+export type RemoveCachedTokenStatusListOptions = {
+  uri: string
+}
+
 export type TokenStatusListResultFor<Format extends TokenStatusListFormat> = Extract<
   TokenStatusListResult,
   { format: Format }

@@ -3,6 +3,7 @@ import { Agent } from '@credo-ts/core'
 import nock from 'nock'
 import { vi } from 'vitest'
 import { getAgentOptions } from '../../../../tests'
+import { TokenStatusListModule } from '../../token-status-list'
 import { SdJwtVcService } from '../SdJwtVcService'
 
 type Vector = {
@@ -65,7 +66,8 @@ const reasons: Record<string, string> = {
     "Certificate 'CN=Negative Vectors Test Intermediate' is used as a CA but does not have basicConstraints with ca=true",
   'kb-aud-missing': 'Invalid Key Binding Jwt',
   'kb-nonce-missing': 'Invalid Key Binding Jwt',
-  'status-list-unreachable': 'fetch failed',
+  'status-list-unreachable':
+    "Failed to fetch status list from 'https://issuer.example/statuslists/1': fetch failed (unreachable)",
   'status-list-not-a-token': 'Invalid JWT as input',
   'status-list-lst-truncated': 'Decompression failed: Error: buffer error',
   'status-list-wrong-key':
@@ -78,8 +80,14 @@ const reasons: Record<string, string> = {
   'digest-twice-decoy': 'Duplicate digest found in SD-JWT payload',
 }
 
+// The status list vectors share a uri, so a cached status list would answer for the vectors after the first
 const agent = new Agent(
-  getAgentOptions('polaris-negative-vectors', {}, { validitySkewSeconds: settings.max_skew_seconds })
+  getAgentOptions(
+    'polaris-negative-vectors',
+    {},
+    { validitySkewSeconds: settings.max_skew_seconds },
+    { tokenStatusList: new TokenStatusListModule({ statusListCacheExpirySeconds: 0 }) }
+  )
 )
 
 const verify = async (vector: Vector) => {

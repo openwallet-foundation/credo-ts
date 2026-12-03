@@ -3,8 +3,9 @@ import { AgentContext } from '../../agent'
 import { CredoWebCrypto } from '../../crypto'
 import { CredoError } from '../../error'
 import { KeyManagementApi, type KmsJwkPublicEcdh, type KnownJwaHpkeAlgorithm, PublicJwk } from '../../modules/kms'
+import { type FetchedMdocStatusLists, fetchMdocStatusList } from '../../modules/mdoc/mdocStatusListCache'
 import { mdocRawToTrustedCertificate } from '../../modules/mdoc/mdocUtil'
-import { TokenStatusListModuleConfig } from '../../modules/token-status-list/TokenStatusListModuleConfig'
+import { fetchStatusListResponse } from '../../modules/token-status-list/fetchStatusListResponse'
 import { X509Service } from '../../modules/x509/X509Service'
 import { getMac0Context } from './mac0Context'
 import { getKmsKeyForCoseKey, getSign1Context } from './sign1Context'
@@ -31,18 +32,25 @@ function jwaAlgorithmForHpkeSuite(suite: HpkeSuiteId) {
  */
 export const getMdocContext = (
   agentContext: AgentContext,
-  { now, keys = [] }: { now?: Date; keys?: PublicJwk[] } = {}
+  {
+    now,
+    keys = [],
+    fetchedStatusLists,
+  }: { now?: Date; keys?: PublicJwk[]; fetchedStatusLists?: FetchedMdocStatusLists } = {}
 ): MdocContext => {
   const crypto = new CredoWebCrypto(agentContext)
   const kms = agentContext.resolve(KeyManagementApi)
 
   return {
     // Only used for the status and identifier lists that an mdoc references
-    fetch: (url, init) =>
-      agentContext.config.fetch(url, {
-        ...init,
-        maxResponseBytes: agentContext.resolve(TokenStatusListModuleConfig).maxStatusListBytes,
-      }),
+    fetch: (url, init, context) =>
+      fetchMdocStatusList(
+        agentContext,
+        url instanceof Request ? url.url : url.toString(),
+        context,
+        () => fetchStatusListResponse(agentContext, url, init),
+        fetchedStatusLists
+      ),
     crypto: {
       digest: async (input) => {
         const { bytes, digestAlgorithm } = input

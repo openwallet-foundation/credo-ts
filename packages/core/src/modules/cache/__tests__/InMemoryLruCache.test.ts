@@ -31,6 +31,19 @@ describe('InMemoryLruCache', () => {
     expect(await cache.get(agentContext, 'item')).toBeNull()
   })
 
+  it('should remove several keys at once', async () => {
+    await cache.set(agentContext, 'one', 'valueone')
+    await cache.set(agentContext, 'two', 'valuetwo')
+
+    await cache.remove(agentContext, ['one', 'two'])
+    expect(await cache.get(agentContext, 'one')).toBeNull()
+    expect(await cache.get(agentContext, 'two')).toBeNull()
+  })
+
+  it('should throw when removing an empty array of keys', async () => {
+    await expect(cache.remove(agentContext, [])).rejects.toThrow('requires at least one key')
+  })
+
   it('should remove least recently used entries if entries are added that exceed the limit', async () => {
     // Set first value in cache, resolves fine
     await cache.set(agentContext, 'one', 'valueone')

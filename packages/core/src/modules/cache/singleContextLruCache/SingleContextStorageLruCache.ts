@@ -94,13 +94,18 @@ export class SingleContextStorageLruCache implements Cache {
     }
   }
 
-  public async remove(agentContext: AgentContext, key: string, _options?: CacheOptions): Promise<void> {
+  public async remove(agentContext: AgentContext, key: string | string[], _options?: CacheOptions): Promise<void> {
     this.assertContextCorrelationId(agentContext)
+    const keys = Array.isArray(key) ? key : [key]
+    // A caller error, so it is thrown rather than logged like a storage failure
+    if (keys.length === 0) throw new CredoError('Removing from the cache requires at least one key')
 
     try {
       const cache = await this.getCache(agentContext)
       this.removeExpiredItems(cache)
-      cache.delete(key)
+      for (const keyToRemove of keys) {
+        cache.delete(keyToRemove)
+      }
 
       await this.persistCache(agentContext)
     } catch (error) {

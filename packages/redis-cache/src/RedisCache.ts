@@ -162,10 +162,14 @@ export class RedisCache implements Cache {
     }
   }
 
-  public async remove(agentContext: AgentContext, key: string, options?: CacheOptions): Promise<void> {
+  public async remove(agentContext: AgentContext, key: string | string[], options?: CacheOptions): Promise<void> {
+    const keys = Array.isArray(key) ? key : [key]
+    // A caller error, so it is thrown rather than logged like a Redis failure
+    if (keys.length === 0) throw new CredoError('Removing from the redis cache requires at least one key')
+
     try {
-      const namespacedKey = this.getNamespacedKey(agentContext, key, options)
-      await this.run((client) => client.del(namespacedKey))
+      const namespacedKeys = keys.map((keyToRemove) => this.getNamespacedKey(agentContext, keyToRemove, options))
+      await this.run((client) => client.del(...namespacedKeys))
     } catch (error) {
       agentContext.config.logger.error(
         `Error removing key '${key}' from the redis cache. It can be served outdated until it expires.`,

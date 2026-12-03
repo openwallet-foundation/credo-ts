@@ -1,4 +1,5 @@
 import type { AgentContext } from '../../agent/context'
+import { CredoError } from '../../error'
 import type { Cache, CacheOptions } from './Cache'
 import { LruCache } from './LruCache'
 
@@ -70,10 +71,14 @@ export class InMemoryLruCache implements Cache {
     this.cache.clear()
   }
 
-  public async remove(agentContext: AgentContext, key: string, options?: CacheOptions): Promise<void> {
+  public async remove(agentContext: AgentContext, key: string | string[], options?: CacheOptions): Promise<void> {
+    const keys = Array.isArray(key) ? key : [key]
+    if (keys.length === 0) throw new CredoError('Removing from the cache requires at least one key')
+
     this.removeExpiredItems()
-    key = this.getNamespacedKey(agentContext, key, options)
-    this.cache.delete(key)
+    for (const keyToRemove of keys) {
+      this.cache.delete(this.getNamespacedKey(agentContext, keyToRemove, options))
+    }
   }
 
   private removeExpiredItems() {

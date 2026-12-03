@@ -1,6 +1,7 @@
 import type { AgentContext, Constructable, SdJwtVc, X509CertificateExtensionsOptions } from '@credo-ts/core'
 import {
   Agent,
+  CacheModuleConfig,
   CredoError,
   DidKey,
   DidsModule,
@@ -12,6 +13,7 @@ import {
   KeyDidRegistrar,
   KeyDidResolver,
   parseDid,
+  TokenStatusListApi,
   TokenStatusListModuleConfig,
   TypedArrayEncoder,
   X509Certificate,
@@ -26,7 +28,7 @@ import { decodeSdJwtSync, getClaimsSync, Jwt, SDJwt } from '@sd-jwt/core'
 import { SDJwtVcInstance } from '@sd-jwt/sd-jwt-vc'
 import { randomUUID } from 'crypto'
 import nock from 'nock'
-import { type Mock, vi } from 'vitest'
+import { type Mock, onTestFinished, vi } from 'vitest'
 import { transformSeedToPrivateJwk } from '../../../../../askar/src'
 import { getAgentOptions, mockProperty } from '../../../../tests'
 import { PublicJwk } from '../../kms'
@@ -119,7 +121,7 @@ const generateStatusList = async (
   length: number,
   revokedIndexes: number[],
   // `createHeaderAndPayload` always sets the `typ`, so a wrong `typ` is set on the JWS header instead
-  overrides: { typ?: string; sub?: string; kid?: string } = {}
+  overrides: { typ?: string; sub?: string; kid?: string; ttl?: number } = {}
 ): Promise<string> => {
   const statusList = new StatusList(
     Array.from({ length }, (_, i) => (revokedIndexes.includes(i) ? 1 : 0)),
@@ -133,6 +135,7 @@ const generateStatusList = async (
       iss: did,
       sub: overrides.sub ?? 'https://example.com/status-list',
       iat: Date.now() / 1000,
+      ...(overrides.ttl ? { ttl: overrides.ttl } : {}),
     },
     {
       alg: 'EdDSA',
@@ -207,8 +210,14 @@ describe('SdJwtVcService', () => {
       .matchHeader('accept', 'application/statuslist+jwt')
       .reply(200, statusList, { 'Content-Type': 'application/statuslist+jwt' })
 
-  afterEach(() => {
+  afterEach(async () => {
     nock.cleanAll()
+    // The tests serve different status lists at the same uri
+    await agent.context
+      .resolve(CacheModuleConfig)
+      .cache.remove(agent.context, 'token-status-list:v1:jwt:https://example.com/status-list', {
+        scope: 'global',
+      })
   })
 
   beforeAll(async () => {
@@ -1663,6 +1672,142 @@ describe('SdJwtVcService', () => {
       })
     })
 
+    test('Verify sd-jwt-vc with status where the status list cannot be fetched names the uri and the reason', async () => {
+      const sdJwtVcService = agent.dependencyManager.resolve(SdJwtVcService)
+
+      // How Node's fetch fails when the host doesn't resolve
+      const fetchSpy = vi
+        .spyOn(agent.context.config, 'fetch')
+        .mockRejectedValueOnce(new TypeError('fetch failed', { cause: new Error('getaddrinfo ENOTFOUND example.com') }))
+      onTestFinished(() => fetchSpy.mockRestore())
+
+      const presentation = await sdJwtVcService.present(agent.context, {
+        sdJwtVc: withHolderKey(simpleSdJwtVcWithStatus),
+        presentationFrame: {},
+      })
+
+      const verificationResult = await sdJwtVcService.verify(agent.context, {
+        sdJwtVc: presentation,
+      })
+
+      expect(verificationResult).toEqual({
+        isValid: false,
+        sdJwtVc: expect.any(Object),
+        error: expect.objectContaining({
+          message: expect.stringContaining(
+            "Failed to fetch status list from 'https://example.com/status-list': fetch failed (getaddrinfo ENOTFOUND example.com)"
+          ),
+        }),
+      })
+    })
+
+    test('Verify sd-jwt-vc with status serves a verified status list with a ttl from the cache', async () => {
+      const sdJwtVcService = agent.dependencyManager.resolve(SdJwtVcService)
+      const cache = agent.context.resolve(CacheModuleConfig).cache
+      const cacheKey = 'token-status-list:v1:jwt:https://example.com/status-list'
+
+      const statusList = await generateStatusList(agent.context, issuerKey, issuerDidUrl, 24, [], { ttl: 60 })
+      const presentation = await sdJwtVcService.present(agent.context, {
+        sdJwtVc: withHolderKey(simpleSdJwtVcWithStatus),
+        presentationFrame: {},
+      })
+
+      try {
+        // Only one response is mocked, so a second fetch would fail the verification
+        const scope = mockStatusList(statusList)
+        for (let i = 0; i < 2; i++) {
+          const verificationResult = await sdJwtVcService.verify(agent.context, { sdJwtVc: presentation })
+          expect(verificationResult.isValid).toBe(true)
+        }
+        expect(scope.isDone()).toBe(true)
+        expect(await cache.get(agent.context, cacheKey, { scope: 'global' })).toEqual({
+          format: 'jwt',
+          token: statusList,
+        })
+      } finally {
+        await cache.remove(agent.context, cacheKey, { scope: 'global' })
+      }
+    })
+
+    test('Verify sd-jwt-vc with status caches a status list without ttl and exp for 30 seconds', async () => {
+      const sdJwtVcService = agent.dependencyManager.resolve(SdJwtVcService)
+      const cache = agent.context.resolve(CacheModuleConfig).cache
+      const cacheKey = 'token-status-list:v1:jwt:https://example.com/status-list'
+      const setSpy = vi.spyOn(cache, 'set')
+      onTestFinished(() => setSpy.mockRestore())
+
+      const statusList = await generateStatusList(agent.context, issuerKey, issuerDidUrl, 24, [])
+      const presentation = await sdJwtVcService.present(agent.context, {
+        sdJwtVc: withHolderKey(simpleSdJwtVcWithStatus),
+        presentationFrame: {},
+      })
+
+      mockStatusList(statusList)
+      expect((await sdJwtVcService.verify(agent.context, { sdJwtVc: presentation })).isValid).toBe(true)
+      expect(setSpy).toHaveBeenCalledWith(agent.context, cacheKey, { format: 'jwt', token: statusList }, 30, {
+        scope: 'global',
+      })
+    })
+
+    test('Verify sd-jwt-vc with status fetches the status list again once it is removed from the cache', async () => {
+      const sdJwtVcService = agent.dependencyManager.resolve(SdJwtVcService)
+      const presentation = await sdJwtVcService.present(agent.context, {
+        sdJwtVc: withHolderKey(simpleSdJwtVcWithStatus),
+        presentationFrame: {},
+      })
+
+      mockStatusList(await generateStatusList(agent.context, issuerKey, issuerDidUrl, 24, [], { ttl: 60 }))
+      expect((await sdJwtVcService.verify(agent.context, { sdJwtVc: presentation })).isValid).toBe(true)
+
+      // The issuer revokes the credential and publishes the new list
+      mockStatusList(await generateStatusList(agent.context, issuerKey, issuerDidUrl, 24, [12], { ttl: 60 }))
+      await agent.context
+        .resolve(TokenStatusListApi)
+        .removeCachedTokenStatusList({ uri: 'https://example.com/status-list' })
+      expect((await sdJwtVcService.verify(agent.context, { sdJwtVc: presentation })).isValid).toBe(false)
+    })
+
+    test('Verify sd-jwt-vc with status does not use the status list an mdoc verification cached for the uri', async () => {
+      const sdJwtVcService = agent.dependencyManager.resolve(SdJwtVcService)
+      const cache = agent.context.resolve(CacheModuleConfig).cache
+      const mdocCacheKey = 'token-status-list:v1:cwt,jwt:https://example.com/status-list'
+      onTestFinished(() => cache.remove(agent.context, mdocCacheKey, { scope: 'global' }))
+      const presentation = await sdJwtVcService.present(agent.context, {
+        sdJwtVc: withHolderKey(simpleSdJwtVcWithStatus),
+        presentationFrame: {},
+      })
+
+      // The uri serves an mdoc verification a different list, in which the credential is revoked
+      const mdocStatusList = await generateStatusList(agent.context, issuerKey, issuerDidUrl, 24, [12], { ttl: 60 })
+      await cache.set(agent.context, mdocCacheKey, { format: 'jwt', token: mdocStatusList }, 60, { scope: 'global' })
+      const scope = mockStatusList(
+        await generateStatusList(agent.context, issuerKey, issuerDidUrl, 24, [], { ttl: 60 })
+      )
+
+      expect((await sdJwtVcService.verify(agent.context, { sdJwtVc: presentation })).isValid).toBe(true)
+      expect(scope.isDone()).toBe(true)
+    })
+
+    test('Verify sd-jwt-vc with status does not cache a status list with an invalid signature', async () => {
+      const sdJwtVcService = agent.dependencyManager.resolve(SdJwtVcService)
+      const cache = agent.context.resolve(CacheModuleConfig).cache
+      const cacheKey = 'token-status-list:v1:jwt:https://example.com/status-list'
+
+      const presentation = await sdJwtVcService.present(agent.context, {
+        sdJwtVc: withHolderKey(simpleSdJwtVcWithStatus),
+        presentationFrame: {},
+      })
+
+      const otherKey = await agent.kms.createKey({ type: { kty: 'OKP', crv: 'Ed25519' } })
+      mockStatusList(
+        await generateStatusList(agent.context, PublicJwk.fromPublicJwk(otherKey.publicJwk), issuerDidUrl, 24, [], {
+          ttl: 60,
+        })
+      )
+      expect((await sdJwtVcService.verify(agent.context, { sdJwtVc: presentation })).isValid).toBe(false)
+      expect(await cache.get(agent.context, cacheKey, { scope: 'global' })).toBeNull()
+    })
+
     test('Verify sd-jwt-vc with status where credential is revoked and fails', async () => {
       const sdJwtVcService = agent.dependencyManager.resolve(SdJwtVcService)
 
@@ -2798,6 +2943,36 @@ describe('SdJwtVcService', () => {
         typeMetadataChain: [mockMetadata],
         vctValues: ['https://example.com/credentials/identity'],
       })
+    })
+
+    test('Serves type metadata from the cache for the max-age of the response', async () => {
+      const vct = 'https://example.com/credentials/cached'
+      const mockMetadata = { vct, name: 'Cached Credential' }
+      mockJwtDecode({ payload: { vct } })
+
+      // Only one response is mocked, so a second fetch would throw
+      const scope = nock('https://example.com')
+        .get('/credentials/cached')
+        .reply(200, mockMetadata, { 'Cache-Control': 'public, max-age=60' })
+
+      for (let i = 0; i < 2; i++) {
+        const result = await sdJwtVcService.fetchTypeMetadata(agent.context, { payload: { vct } } as unknown as SdJwtVc)
+        expect(result?.typeMetadataChain).toEqual([mockMetadata])
+      }
+      expect(scope.isDone()).toBe(true)
+    })
+
+    test('Fetches type metadata again when the response has no freshness lifetime', async () => {
+      const vct = 'https://example.com/credentials/not-cached'
+      const mockMetadata = { vct, name: 'Not Cached Credential' }
+      mockJwtDecode({ payload: { vct } })
+
+      const scope = nock('https://example.com').get('/credentials/not-cached').times(2).reply(200, mockMetadata)
+
+      for (let i = 0; i < 2; i++) {
+        await sdJwtVcService.fetchTypeMetadata(agent.context, { payload: { vct } } as unknown as SdJwtVc)
+      }
+      expect(scope.isDone()).toBe(true)
     })
 
     test('Fetch type metadata from legacy vct URL path when new path fails', async () => {

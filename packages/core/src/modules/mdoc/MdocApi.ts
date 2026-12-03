@@ -9,6 +9,7 @@ import type {
   MdocDcApiResolveRequestOptions,
   MdocDcApiVerifyResponseOptions,
   MdocDeleteVerificationSessionOptions,
+  MdocRemoveCachedIdentifierListOptions,
   MdocResolvedRequest,
   MdocSelectCredentialsForRequestOptions,
   MdocSignOptions,
@@ -80,6 +81,14 @@ export class MdocApi {
 
   public async update(mdocRecord: MdocRecord) {
     return await this.mdocService.update(this.agentContext, mdocRecord)
+  }
+
+  /**
+   * Remove the cached identifier list for a uri, so the next verification fetches it. Call it after publishing a new
+   * version of a list this agent also verifies.
+   */
+  public async removeCachedIdentifierList(options: MdocRemoveCachedIdentifierListOptions): Promise<void> {
+    await this.mdocService.removeCachedIdentifierList(this.agentContext, options)
   }
 
   /**

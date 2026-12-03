@@ -91,6 +91,10 @@ describe('SingleContextLruCache', () => {
     )
   })
 
+  it('should throw when removing an empty array of keys', async () => {
+    await expect(cache.remove(agentContext, [])).rejects.toThrow('requires at least one key')
+  })
+
   it('should not throw from get, set and remove when the storage fails, and log a failed remove as an error', async () => {
     const errorSpy = vi.spyOn(agentContext.config.logger, 'error')
     mockFunction(cacheRepository.update).mockRejectedValue(new Error('storage unavailable'))
