@@ -15,6 +15,7 @@ import {
   RecordNotFoundError,
 } from '@credo-ts/core'
 import {
+  changeDidOfDidUrl,
   getResolvedDidcommServiceWithSigningKeyId,
   toAbsoluteDidUrl,
   toDidUrlOfDid,
@@ -185,9 +186,13 @@ export class DidCommV2KeyResolver {
     try {
       const dids = agentContext.resolve(DidsApi)
       const { didDocument, keys } = await dids.resolveCreatedDidDocumentWithKeys(didOnly)
-      // The record of a did:peer:4 answers for the short form too, and its document has the long form as its id
+      // A kid under an alternative DID of the record, such as the short form of a did:peer:4, names the key by the
+      // same fragment
+      const verificationMethod = didDocument.dereferenceKey(changeDidOfDidUrl(keyRef, didOnly, didDocument.id), [
+        'keyAgreement',
+      ])
+      // The records of the agent name a did:peer:4 in its long form, but other alternative DIDs as they are
       const recipientDid = areEquivalentDidPeer4Forms(didOnly, didDocument.id) ? didDocument.id : didOnly
-      const verificationMethod = didDocument.dereferenceKey(toDidUrlOfDid(keyRef, recipientDid), ['keyAgreement'])
       const publicJwk = getPublicJwkFromVerificationMethod(verificationMethod)
 
       const key = keys?.find(({ didDocumentRelativeKeyId }) => verificationMethod.id.endsWith(didDocumentRelativeKeyId))

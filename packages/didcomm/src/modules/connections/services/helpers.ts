@@ -105,6 +105,16 @@ export function toDidUrlOfDid(didUrl: string, did: string): string {
 }
 
 /**
+ * The DID URL with `toDid` as its DID when its DID is `fromDid`, else unchanged. The record of a created DID
+ * also answers for its alternative DIDs, such as the did:web form of a did:webvh. The document of the record
+ * has the key ids of the created DID, and the document that a peer resolves for an alternative DID has the
+ * key ids of that DID.
+ */
+export function changeDidOfDidUrl(didUrl: string, fromDid: string, toDid: string): string {
+  return didUrl.startsWith(`${fromDid}#`) ? `${toDid}${didUrl.slice(fromDid.length)}` : didUrl
+}
+
+/**
  * Find a keyAgreement key in one of our own DID documents that we hold in the KMS. The returned
  * key carries the KMS key id, and `didUrl` is the verification method to use as `skid`.
  */
