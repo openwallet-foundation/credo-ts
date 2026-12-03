@@ -1,4 +1,14 @@
-import type { AgentContext } from '@credo-ts/core'
+import {
+  type AgentContext,
+  createPeerDidDocumentFromServices,
+  getAlternativeDidsForNumAlgo4Did,
+  Kms,
+  PeerDidNumAlgo,
+  type PeerDidNumAlgo4CreateOptions,
+} from '@credo-ts/core'
+import { Agent } from '../../../../../core/src/agent/Agent'
+import { getAgentOptions } from '../../../../../core/tests/helpers'
+import { type DidCommV2EncryptedMessage, DidCommV2KeyResolver } from '../../../v2'
 import { DidCommDidExchangeRole, DidCommDidExchangeState } from '../models'
 import { DidCommConnectionRecord } from '../repository'
 import { DidCommConnectionMetadataKeys } from '../repository/DidCommConnectionMetadataTypes'
@@ -85,5 +95,75 @@ describe('did:peer:4 short form state', () => {
 
     expect(await updateDidPeer4ShortFormState(agentContext, connection, [shortDid('a')])).toBe(false)
     expect(getDidPeer4Addressing(connection)).toEqual({})
+  })
+})
+
+describe('did:peer:4 short form in DIDComm v2 key resolution', () => {
+  const agent = new Agent(
+    getAgentOptions('did:peer:4 short form', undefined, undefined, undefined, { requireDidcomm: true })
+  )
+
+  beforeAll(async () => {
+    await agent.initialize()
+  })
+
+  afterAll(async () => {
+    await agent.shutdown()
+  })
+
+  const createPeerDid4 = async () => {
+    const key = await agent.kms.createKey({ type: { kty: 'OKP', crv: 'Ed25519' } })
+    const { didDocument, keys } = createPeerDidDocumentFromServices(
+      [
+        {
+          id: '#inline-0',
+          serviceEndpoint: 'https://example.com',
+          recipientKeys: [Kms.PublicJwk.fromPublicJwk(key.publicJwk) as Kms.PublicJwk<Kms.Ed25519PublicJwk>],
+          routingKeys: [],
+        },
+      ],
+      true
+    )
+    const { didState } = await agent.dids.create<PeerDidNumAlgo4CreateOptions>({
+      method: 'peer',
+      didDocument,
+      options: { numAlgo: PeerDidNumAlgo.ShortFormAndLongForm, keys },
+    })
+
+    const longFormDid = didState.did as string
+    const [shortFormDid] = getAlternativeDidsForNumAlgo4Did(longFormDid) ?? []
+    return { longFormDid, shortFormDid }
+  }
+
+  const getKeyAgreementFragment = async (did: string) => {
+    const [keyAgreement] = (await agent.dids.resolveDidDocument(did)).keyAgreement ?? []
+    const keyAgreementId = typeof keyAgreement === 'string' ? keyAgreement : keyAgreement.id
+    return keyAgreementId.slice(keyAgreementId.indexOf('#'))
+  }
+
+  test('a message to the short form of our did names the long form as its recipient did', async () => {
+    const { longFormDid, shortFormDid } = await createPeerDid4()
+    const fragment = await getKeyAgreementFragment(longFormDid)
+
+    const resolved = await agent.context.resolve(DidCommV2KeyResolver).resolveRecipientKey(agent.context, {
+      recipients: [{ header: { kid: `${shortFormDid}${fragment}` } }],
+    } as DidCommV2EncryptedMessage)
+
+    expect(resolved?.matchedKid).toBe(`${shortFormDid}${fragment}`)
+    expect(resolved?.recipientDid).toBe(longFormDid)
+  })
+
+  test('a sender named by the short form of a stored did resolves to the long form', async () => {
+    const { longFormDid, shortFormDid } = await createPeerDid4()
+    const fragment = await getKeyAgreementFragment(longFormDid)
+    const keyResolver = agent.context.resolve(DidCommV2KeyResolver)
+
+    const sender = await keyResolver.resolveSender(agent.context, `${shortFormDid}${fragment}`)
+    expect(sender?.did).toBe(longFormDid)
+    expect(sender?.publicJwk.keyId).toBe(`${longFormDid}${fragment}`)
+
+    expect(await keyResolver.toRecordFormDid(agent.context, shortFormDid)).toBe(longFormDid)
+    // A short form without a stored long form stays as it is
+    expect(await keyResolver.toRecordFormDid(agent.context, shortDid('c'))).toBe(shortDid('c'))
   })
 })

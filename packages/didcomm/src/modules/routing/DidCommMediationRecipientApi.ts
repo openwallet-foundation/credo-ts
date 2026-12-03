@@ -4,10 +4,10 @@ import {
   DidCommV1Service,
   DidDocument,
   DidsApi,
-  didDocumentToNumAlgo4Did,
   EventEmitter,
   filterContextCorrelationId,
   getAlternativeDidsForNumAlgo4Did,
+  getLongFormDidPeer4,
   IndyAgentService,
   InjectionSymbols,
   inject,
@@ -517,13 +517,8 @@ export class DidCommMediationRecipientApi {
     if (isShortFormDidPeer4(recipientDid)) {
       try {
         const { didDocument } = await this.dids.resolve(recipientDid)
-        if (didDocument) {
-          const { longFormDid } = didDocumentToNumAlgo4Did(didDocument)
-          variants.add(longFormDid)
-          for (const d of getAlternativeDidsForNumAlgo4Did(longFormDid) ?? []) {
-            variants.add(d)
-          }
-        }
+        const longFormDid = didDocument ? getLongFormDidPeer4(didDocument) : undefined
+        if (longFormDid) variants.add(longFormDid)
       } catch {
         // Resolution can fail for exotic stacks; primary did still sent
       }

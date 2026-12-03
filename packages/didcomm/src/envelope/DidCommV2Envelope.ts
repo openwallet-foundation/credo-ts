@@ -352,9 +352,7 @@ export class DidCommV2Envelope implements DidCommEnvelope<'v2'> {
       resolveSignerJwk: async (kid) => {
         const resolved = await this.keyResolver.resolveDidDocument(agentContext, kid.split('#')[0])
         signerDid = resolved.did
-        const verificationMethod = resolved.didDocument.dereferenceKey(toDidUrlOfDid(kid, resolved.did), [
-          'authentication',
-        ])
+        const verificationMethod = resolved.didDocument.dereferenceKey(kid, ['authentication'])
         return getPublicJwkFromVerificationMethod(verificationMethod)
       },
     })
