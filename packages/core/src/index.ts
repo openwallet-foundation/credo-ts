@@ -42,9 +42,8 @@ export {
   areEquivalentDidPeer4Forms,
   didDocumentToNumAlgo4Did,
   didToNumAlgo4DidDocument,
-  getAlternativeDidsForNumAlgo4Did,
-  getDidPeer4ShortFormForEquivalence,
   getLongFormDidPeer4,
+  getShortFormDidPeer4,
   isShortFormDidPeer4,
 } from './modules/dids/methods/peer/peerDidNumAlgo4'
 export { DidRecordMetadataKeys } from './modules/dids/repository/didRecordMetadataTypes'

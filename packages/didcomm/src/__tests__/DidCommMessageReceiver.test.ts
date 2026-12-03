@@ -1,4 +1,4 @@
-import { getDidPeer4ShortFormForEquivalence, JsonEncoder, utils } from '@credo-ts/core'
+import { getShortFormDidPeer4, JsonEncoder, utils } from '@credo-ts/core'
 import { firstValueFrom } from 'rxjs'
 import { Agent } from '../../../core/src/agent/Agent'
 import { type EventReplaySubject, setupEventReplaySubjects } from '../../../core/tests'
@@ -230,8 +230,8 @@ describe('DidCommMessageReceiver', () => {
       ])('goes with the connection when it names $name by the did:peer:4 short form', async ({ signerShortForm }) => {
         const aliceDid = aliceBobConnection.did as string
         const bobDid = bobAliceConnection.did as string
-        const aliceShortDid = getDidPeer4ShortFormForEquivalence(aliceDid) as string
-        const bobShortDid = getDidPeer4ShortFormForEquivalence(bobDid) as string
+        const aliceShortDid = getShortFormDidPeer4(aliceDid)
+        const bobShortDid = getShortFormDidPeer4(bobDid)
         expect(aliceShortDid).not.toBe(aliceDid)
         expect(bobShortDid).not.toBe(bobDid)
 

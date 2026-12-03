@@ -13,6 +13,7 @@ import {
   didDocumentToNumAlgo4Did,
   didToNumAlgo4DidDocument,
   getLongFormDidPeer4,
+  getShortFormDidPeer4,
 } from '../peerDidNumAlgo4'
 import didPeer4zQmd8Cp from './__fixtures__/didPeer4zQmd8Cp.json'
 import didPeer4zQmUJdJ from './__fixtures__/didPeer4zQmUJdJ.json'
@@ -166,6 +167,19 @@ describe('peerDidNumAlgo4', () => {
       ).toBeUndefined()
       expect(getLongFormDidPeer4(new DidDocument({ id: 'did:example:123' }))).toBeUndefined()
     })
+
+    test('ignores an alias with the hash of the short form but another encoded document', () => {
+      const longFormDid = didPeer4zQmUJdJ.id
+      const shortFormDid = didPeer4zQmUJdJ.alsoKnownAs[0]
+      const spoofedLongFormDid = `${shortFormDid}:${didPeer4zQmd8Cp.id.split(':')[3]}`
+
+      expect(
+        getLongFormDidPeer4(new DidDocument({ id: shortFormDid, alsoKnownAs: [spoofedLongFormDid] }))
+      ).toBeUndefined()
+      expect(
+        getLongFormDidPeer4(new DidDocument({ id: shortFormDid, alsoKnownAs: [spoofedLongFormDid, longFormDid] }))
+      ).toBe(longFormDid)
+    })
   })
 
   describe('didDocumentToNumAlgo4Did', () => {
@@ -176,6 +190,17 @@ describe('peerDidNumAlgo4', () => {
       const didDocument = JsonTransformer.fromJSON(didPeer4zQmUJdJ, DidDocument)
 
       expect(didDocumentToNumAlgo4Did(didDocument)).toEqual({ longFormDid, shortFormDid })
+    })
+  })
+
+  describe('getShortFormDidPeer4', () => {
+    test('returns the short form of either did:peer:4 form and any other did as is', () => {
+      const longFormDid = didPeer4zQmUJdJ.id
+      const shortFormDid = didPeer4zQmUJdJ.alsoKnownAs[0]
+
+      expect(getShortFormDidPeer4(longFormDid)).toBe(shortFormDid)
+      expect(getShortFormDidPeer4(shortFormDid)).toBe(shortFormDid)
+      expect(getShortFormDidPeer4('did:web:example.com')).toBe('did:web:example.com')
     })
   })
 

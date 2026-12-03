@@ -1,7 +1,7 @@
 import {
   type AgentContext,
   createPeerDidDocumentFromServices,
-  getAlternativeDidsForNumAlgo4Did,
+  getShortFormDidPeer4,
   Kms,
   PeerDidNumAlgo,
   type PeerDidNumAlgo4CreateOptions,
@@ -131,7 +131,7 @@ describe('did:peer:4 short form in DIDComm v2 key resolution', () => {
     })
 
     const longFormDid = didState.did as string
-    const [shortFormDid] = getAlternativeDidsForNumAlgo4Did(longFormDid) ?? []
+    const shortFormDid = getShortFormDidPeer4(longFormDid)
     return { longFormDid, shortFormDid }
   }
 

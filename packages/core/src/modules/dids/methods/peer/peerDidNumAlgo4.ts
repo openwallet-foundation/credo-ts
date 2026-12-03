@@ -24,26 +24,32 @@ const hashEncodedDocument = (encodedDocument: string) =>
     'base58btc'
   )
 
-export function getAlternativeDidsForNumAlgo4Did(did: string) {
+/**
+ * The short form of a did:peer:4 in either form, which identifies it. Any other did, or a did url, is returned as is.
+ */
+export function getShortFormDidPeer4(did: string): string {
   const match = did.match(LONG_RE)
-  if (!match) return
-  const [, hash] = match
-  return [`did:peer:4${hash}`]
+  return match ? `did:peer:4${match[1]}` : did
 }
 
-/** Short form for a did:peer:4 DID (long or short), or undefined if not num-algo 4. */
-export function getDidPeer4ShortFormForEquivalence(did: string): string | undefined {
-  if (isShortFormDidPeer4(did)) return did
-  if (isLongFormDidPeer4(did)) return getAlternativeDidsForNumAlgo4Did(did)?.[0]
-  return undefined
+/**
+ * The long form of a resolved did:peer:4 document: its `id`, or for a short form the `alsoKnownAs` entry
+ * that hashes to it. Undefined for any other document.
+ */
+export function getLongFormDidPeer4(didDocument: DidDocument): string | undefined {
+  if (isLongFormDidPeer4(didDocument.id)) return didDocument.id
+  if (!isShortFormDidPeer4(didDocument.id)) return undefined
+
+  // An alias names the long form only when its encoded document hashes to the short form, not by its prefix alone
+  return didDocument.alsoKnownAs?.find((alias) => {
+    const match = alias.match(LONG_RE)
+    return match !== null && `did:peer:4${match[1]}` === didDocument.id && match[1] === hashEncodedDocument(match[2])
+  })
 }
 
-/** True when both strings are the same did:peer:4 identity (short vs long encodings). */
-export function areEquivalentDidPeer4Forms(a: string, b: string): boolean {
-  if (a === b) return true
-  const shortA = getDidPeer4ShortFormForEquivalence(a)
-  const shortB = getDidPeer4ShortFormForEquivalence(b)
-  return Boolean(shortA && shortB && shortA === shortB)
+/** True when both dids are the same, also when one is the short and the other the long form of a did:peer:4. */
+export function areEquivalentDidPeer4Forms(did: string, otherDid: string): boolean {
+  return getShortFormDidPeer4(did) === getShortFormDidPeer4(otherDid)
 }
 
 // An IRI with a scheme is absolute, so it could name a resource of another DID
@@ -104,13 +110,13 @@ function decodeInputDocument(did: string, encodedDocument: string): Record<strin
 }
 
 /**
- * Decode the document of a long form did:peer:4 and contextualize it for `resolvedDid`, which is either form of
- * the same DID and defaults to the long form.
+ * Decode the document of the long form did:peer:4 in `didUrl` and contextualize it for `resolvedDid`, which is either
+ * form of the same DID and defaults to the long form.
  *
  * @see https://identity.foundation/peer-did-method-spec/#resolving-a-didpeer4
  */
-export function didToNumAlgo4DidDocument(did: string, resolvedDid?: string) {
-  const parsed = parseDid(did)
+export function didToNumAlgo4DidDocument(didUrl: string, resolvedDid?: string) {
+  const parsed = parseDid(didUrl)
 
   const match = parsed.did.match(LONG_RE)
   if (!match) {
@@ -118,7 +124,7 @@ export function didToNumAlgo4DidDocument(did: string, resolvedDid?: string) {
   }
   const [, hash, encodedDocument] = match
   if (hash !== hashEncodedDocument(encodedDocument)) {
-    throw new PeerDidResolutionError(`Hash is invalid for did: ${did}`, 'invalidDid')
+    throw new PeerDidResolutionError(`Hash is invalid for did: ${parsed.did}`, 'invalidDid')
   }
 
   const longFormDid = parsed.did
@@ -149,19 +155,6 @@ export function didToNumAlgo4DidDocument(did: string, resolvedDid?: string) {
 
   const didDocument = JsonTransformer.fromJSON(didDocumentJson, DidDocument)
   return didDocument
-}
-
-/**
- * The long form of a resolved did:peer:4 document: its `id`, or for a short form the `alsoKnownAs` entry
- * that hashes to it. Undefined for any other document.
- */
-export function getLongFormDidPeer4(didDocument: DidDocument): string | undefined {
-  if (isLongFormDidPeer4(didDocument.id)) return didDocument.id
-  if (!isShortFormDidPeer4(didDocument.id)) return undefined
-
-  return didDocument.alsoKnownAs?.find(
-    (alias) => isLongFormDidPeer4(alias) && areEquivalentDidPeer4Forms(alias, didDocument.id)
-  )
 }
 
 /**

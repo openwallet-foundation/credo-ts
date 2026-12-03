@@ -2,7 +2,7 @@ import { Subject } from 'rxjs'
 import type { SubjectMessage } from '../../../../../../tests/transport/SubjectInboundTransport'
 import { SubjectInboundTransport } from '../../../../../../tests/transport/SubjectInboundTransport'
 import { SubjectOutboundTransport } from '../../../../../../tests/transport/SubjectOutboundTransport'
-import { DidKey, getDidPeer4ShortFormForEquivalence } from '../../../../../core/src'
+import { DidKey, getShortFormDidPeer4 } from '../../../../../core/src'
 import { Agent } from '../../../../../core/src/agent/Agent'
 import { getAgentOptions, makeConnection } from '../../../../../core/tests/helpers'
 import { DidCommMediationRecipientApi } from '../DidCommMediationRecipientApi'
@@ -86,7 +86,7 @@ describe('Mediation 2.0 + Pickup 4.0 Combined', () => {
         // must unregister the did itself and the did:key of its keys.
         const { outOfBandInvitation } = await recipientAgent.didcomm.oob.createInvitation({ didCommVersion: 'v2' })
         const invitationDid = outOfBandInvitation.v2Invitation?.from as string
-        const registeredDid = getDidPeer4ShortFormForEquivalence(invitationDid) ?? invitationDid
+        const registeredDid = getShortFormDidPeer4(invitationDid)
         const mediatorMediationRepository = mediatorAgent.dependencyManager.resolve(DidCommMediationRepository)
         let mediatorSideRecord = await mediatorMediationRepository.getByConnectionId(
           mediatorAgent.context,

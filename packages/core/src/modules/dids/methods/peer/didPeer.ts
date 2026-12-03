@@ -1,6 +1,6 @@
 import { CredoError } from '../../../../error'
 
-import { getAlternativeDidsForNumAlgo4Did, isLongFormDidPeer4, isShortFormDidPeer4 } from './peerDidNumAlgo4'
+import { getShortFormDidPeer4, isLongFormDidPeer4, isShortFormDidPeer4 } from './peerDidNumAlgo4'
 
 // Numalgo 4 has its own patterns in peerDidNumAlgo4
 const PEER_DID_REGEX =
@@ -39,7 +39,8 @@ export function getNumAlgoFromPeerDid(did: string) {
  * @returns array of alternative dids or undefined if not applicable
  */
 export function getAlternativeDidsForPeerDid(did: string) {
-  if (getNumAlgoFromPeerDid(did) === PeerDidNumAlgo.ShortFormAndLongForm) {
-    return getAlternativeDidsForNumAlgo4Did(did)
+  // The record of a did:peer:4 is keyed by the long form, which has the short form as its alternative
+  if (getNumAlgoFromPeerDid(did) === PeerDidNumAlgo.ShortFormAndLongForm && isLongFormDidPeer4(did)) {
+    return [getShortFormDidPeer4(did)]
   }
 }
