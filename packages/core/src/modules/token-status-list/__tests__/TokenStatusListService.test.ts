@@ -1,10 +1,12 @@
-import { StatusListCwt, StatusType } from '@owf/token-status-list'
+import { getListFromStatusListJWT, StatusListCwt, StatusType } from '@owf/token-status-list'
 import { getAgentOptions } from '../../../../tests'
 import { Agent } from '../../../agent/Agent'
 import { JwsService, Jwt } from '../../../crypto'
 import { CredoError } from '../../../error'
 import { KeyManagementApi, KnownJwaSignatureAlgorithms, PublicJwk } from '../../../modules/kms'
-import { DidKey, parseDid } from '../../dids'
+import { JsonEncoder } from '../../../utils'
+import { DidKey, getPublicJwkFromVerificationMethod, parseDid } from '../../dids'
+import { getIssuerDidUrl, resolveDidUrl } from '../../sd-jwt-vc/utils'
 import { X509Certificate, X509Service } from '../../x509'
 import type { CreateTokenStatusListOptions, UpdateTokenStatusListOptions } from '../TokenStatusListOptions'
 import { TokenStatusListService } from '../TokenStatusListService'
@@ -276,6 +278,183 @@ describe('TokenStatusListService', () => {
       await expect(
         tokenStatusListService.updateTokenStatusList(agentContext, options as UpdateTokenStatusListOptions)
       ).rejects.toThrow(CredoError)
+    })
+
+    describe('JWT', () => {
+      const createCertificateForKey = (publicJwk: PublicJwk, validForDays = 1) =>
+        X509Service.createCertificate(agentContext, {
+          authorityKey: publicJwk,
+          validity: {
+            notBefore: new Date(Date.now() - 24 * 60 * 60 * 1000),
+            notAfter: new Date(Date.now() + validForDays * 24 * 60 * 60 * 1000),
+          },
+          issuer: 'C=DE',
+        })
+
+      const createJwtStatusList = async (
+        signer: CreateTokenStatusListOptions['signer'],
+        additionalPayload?: Record<string, unknown>
+      ) => {
+        const { statusList } = await tokenStatusListService.createTokenStatusList(agentContext, {
+          format: 'jwt',
+          alg: KnownJwaSignatureAlgorithms.ES256,
+          statusList: { statusListLength: 16, bitsPerStatus: 1 },
+          statusListUri: 'https://example.com/status/1',
+          signer,
+          additionalPayload,
+        })
+        return statusList as string
+      }
+
+      const updateJwtStatusList = async (token: string, signer: UpdateTokenStatusListOptions['signer']) => {
+        const { statusList } = await tokenStatusListService.updateTokenStatusList(agentContext, {
+          format: 'jwt',
+          alg: KnownJwaSignatureAlgorithms.ES256,
+          token,
+          status: { index: 3, status: StatusType.Invalid },
+          signer,
+        })
+        return statusList as string
+      }
+
+      const verifyWithCertificate = (jws: string, trustedCertificate: X509Certificate) =>
+        agentContext.dependencyManager.resolve(JwsService).verifyJws(agentContext, {
+          jws,
+          allowedJwsSignerMethods: ['x5c'],
+          trustedCertificates: [trustedCertificate],
+        })
+
+      const verifyWithDid = (jws: string) =>
+        agentContext.dependencyManager.resolve(JwsService).verifyJws(agentContext, {
+          jws,
+          allowedJwsSignerMethods: ['did'],
+          // Finds the key from `iss` and `kid`, like a verifier of the status list does
+          resolveJwsSigner: async ({ protectedHeader, payload }) => {
+            const signerDidUrl = getIssuerDidUrl(JsonEncoder.fromBase64Url(payload).iss, protectedHeader.kid)
+            const { verificationMethod } = await resolveDidUrl(agentContext, signerDidUrl)
+            return { method: 'did', didUrl: signerDidUrl, jwk: getPublicJwkFromVerificationMethod(verificationMethod) }
+          },
+        })
+
+      test('uses the certificate of a new key', async () => {
+        const newKey = await kms.createKey({ type: { kty: 'EC', crv: 'P-256' } })
+        const newCertificate = await createCertificateForKey(PublicJwk.fromPublicJwk(newKey.publicJwk))
+
+        const token = await createJwtStatusList({ method: 'x5c', x5c: [certificate] })
+        const updated = await updateJwtStatusList(token, { method: 'x5c', x5c: [newCertificate] })
+
+        expect(Jwt.fromSerializedJwt(updated).header.x5c).toStrictEqual([newCertificate.toString('base64')])
+        expect(getListFromStatusListJWT(updated).getStatus(3)).toBe(StatusType.Invalid)
+        await expect(verifyWithCertificate(updated, newCertificate)).resolves.toMatchObject({ isValid: true })
+      })
+
+      test('uses a renewed certificate of the same key', async () => {
+        const renewedCertificate = await createCertificateForKey(key, 2)
+        expect(renewedCertificate.toString('base64')).not.toStrictEqual(certificate.toString('base64'))
+
+        const token = await createJwtStatusList({ method: 'x5c', x5c: [certificate] })
+        const updated = await updateJwtStatusList(token, { method: 'x5c', x5c: [renewedCertificate] })
+
+        expect(Jwt.fromSerializedJwt(updated).header.x5c).toStrictEqual([renewedCertificate.toString('base64')])
+        await expect(verifyWithCertificate(updated, renewedCertificate)).resolves.toMatchObject({ isValid: true })
+      })
+
+      test('uses the kid and iss of a verification method of another did', async () => {
+        const otherKey = await kms.createKey({ type: { kty: 'EC', crv: 'P-256' } })
+        const otherPublicJwk = PublicJwk.fromPublicJwk(otherKey.publicJwk)
+        const otherDidDocument = new DidKey(otherPublicJwk).didDocument
+        const otherDidUrl = (otherDidDocument.verificationMethod ?? [])[0].id
+        await agent.dids.import({
+          did: otherDidDocument.id,
+          didDocument: otherDidDocument,
+          keys: [{ didDocumentRelativeKeyId: `#${parseDid(otherDidUrl).fragment}`, kmsKeyId: otherKey.keyId }],
+        })
+
+        const token = await createJwtStatusList({ method: 'did', didUrl })
+        const updated = await updateJwtStatusList(token, { method: 'did', didUrl: otherDidUrl })
+
+        const { header, payload } = Jwt.fromSerializedJwt(updated)
+        expect(header.kid).toStrictEqual(`#${parseDid(otherDidUrl).fragment}`)
+        expect(payload.iss).toStrictEqual(parseDid(otherDidUrl).did)
+        await expect(verifyWithDid(updated)).resolves.toMatchObject({
+          isValid: true,
+          jwsSigners: [expect.objectContaining({ didUrl: otherDidUrl })],
+        })
+      })
+
+      test('keeps the header and iss when updating with the same did signer', async () => {
+        const token = await createJwtStatusList({ method: 'did', didUrl })
+        const updated = await updateJwtStatusList(token, { method: 'did', didUrl })
+
+        const previous = Jwt.fromSerializedJwt(token)
+        const { header, payload } = Jwt.fromSerializedJwt(updated)
+        expect(header).toStrictEqual(previous.header)
+        expect(payload.iss).toStrictEqual(previous.payload.iss)
+        expect(getListFromStatusListJWT(updated).getStatus(3)).toBe(StatusType.Invalid)
+        await expect(verifyWithDid(updated)).resolves.toMatchObject({ isValid: true })
+      })
+
+      test('replaces the kid and iss of a did signer with the x5c of a certificate', async () => {
+        const token = await createJwtStatusList({ method: 'did', didUrl })
+        const updated = await updateJwtStatusList(token, { method: 'x5c', x5c: [certificate] })
+
+        const { header, payload } = Jwt.fromSerializedJwt(updated)
+        expect(header.x5c).toStrictEqual([certificate.toString('base64')])
+        expect(header.kid).toBeUndefined()
+        expect(payload.iss).toBeUndefined()
+        await expect(verifyWithCertificate(updated, certificate)).resolves.toMatchObject({ isValid: true })
+      })
+
+      test('replaces the x5c of a certificate with the kid and iss of a did signer', async () => {
+        const token = await createJwtStatusList({ method: 'x5c', x5c: [certificate] })
+        const updated = await updateJwtStatusList(token, { method: 'did', didUrl })
+
+        const { header, payload } = Jwt.fromSerializedJwt(updated)
+        expect(header.x5c).toBeUndefined()
+        expect(header.kid).toStrictEqual(`#${parseDid(didUrl).fragment}`)
+        expect(payload.iss).toStrictEqual(parseDid(didUrl).did)
+        await expect(verifyWithDid(updated)).resolves.toMatchObject({ isValid: true })
+      })
+
+      test('keeps the header and the other claims when updating with the same x5c signer', async () => {
+        const token = await createJwtStatusList(
+          { method: 'x5c', x5c: [certificate] },
+          { iss: 'https://issuer.example', custom: 'value' }
+        )
+        const updated = await updateJwtStatusList(token, { method: 'x5c', x5c: [certificate] })
+
+        const { header, payload } = Jwt.fromSerializedJwt(updated)
+        expect(header).toStrictEqual(Jwt.fromSerializedJwt(token).header)
+        expect(payload.iss).toStrictEqual('https://issuer.example')
+        expect(payload.sub).toStrictEqual('https://example.com/status/1')
+        expect(payload.additionalClaims.custom).toStrictEqual('value')
+      })
+
+      test('keeps a DID iss of a token signed with x5c', async () => {
+        const token = await createJwtStatusList(
+          { method: 'x5c', x5c: [certificate] },
+          { iss: 'did:web:issuer.example' }
+        )
+        const updated = await updateJwtStatusList(token, { method: 'x5c', x5c: [certificate] })
+
+        expect(Jwt.fromSerializedJwt(updated).payload.iss).toStrictEqual('did:web:issuer.example')
+      })
+
+      test('builds the header from the signer for a token not created by Credo', async () => {
+        const created = Jwt.fromSerializedJwt(await createJwtStatusList({ method: 'x5c', x5c: [certificate] }))
+        const otherToken = await agentContext.dependencyManager.resolve(JwsService).createJwsCompact(agentContext, {
+          key,
+          payload: created.payload,
+          protectedHeaderOptions: { alg: 'ES256', typ: 'statuslist+jwt', jwk: key, kid: 'old', custom: 'value' },
+        })
+        const updated = await updateJwtStatusList(otherToken, { method: 'x5c', x5c: [certificate] })
+
+        expect(Jwt.fromSerializedJwt(updated).header).toStrictEqual({
+          alg: 'ES256',
+          typ: 'statuslist+jwt',
+          x5c: [certificate.toString('base64')],
+        })
+      })
     })
   })
 
