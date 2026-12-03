@@ -7,12 +7,9 @@ import {
   TypedArrayEncoder,
   VarintEncoder,
 } from '../../../../utils'
-import { Ed25519PublicJwk } from '../../../kms'
 import { DidDocument } from '../../domain'
-import { getPublicJwkFromVerificationMethod } from '../../domain/key-type'
 import { parseDid } from '../../domain/parse'
-import type { VerificationMethod } from '../../domain/verificationMethod'
-import { DidKey } from '../key/DidKey'
+import { PeerDidResolutionError } from './PeerDidResolutionError'
 
 const LONG_RE = /^did:peer:4(z[1-9a-km-zA-HJ-NP-Z]{46}):(z[1-9a-km-zA-HJ-NP-Z]{6,})$/
 const SHORT_RE = /^did:peer:4(z[1-9a-km-zA-HJ-NP-Z]{46})$/
@@ -49,92 +46,130 @@ export function areEquivalentDidPeer4Forms(a: string, b: string): boolean {
   return Boolean(shortA && shortB && shortA === shortB)
 }
 
-function collectVerificationMethodsFromPurpose(
-  doc: DidDocument,
-  refs: Array<string | VerificationMethod> | undefined
-): VerificationMethod[] {
-  const methods: VerificationMethod[] = []
-  for (const ref of refs ?? []) {
-    try {
-      methods.push(typeof ref === 'string' ? doc.dereferenceVerificationMethod(ref) : ref)
-    } catch {
-      // ignore broken refs
+// An IRI with a scheme is absolute, so it could name a resource of another DID
+const ABSOLUTE_IRI_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/
+const VERIFICATION_RELATIONSHIPS = [
+  'authentication',
+  'assertionMethod',
+  'keyAgreement',
+  'capabilityDelegation',
+  'capabilityInvocation',
+] as const
+
+/**
+ * Decode the input document of a long form did:peer:4. It has no `id` and only relative identifiers, as its DID
+ * is not known when it is created.
+ *
+ * @see https://identity.foundation/peer-did-method-spec/#creating-a-did
+ */
+function decodeInputDocument(did: string, encodedDocument: string): Record<string, unknown> {
+  let inputDocument: unknown
+  try {
+    const { data } = MultiBaseEncoder.decode(encodedDocument)
+    const [multiCodecValue, multiCodecByteLength] = VarintEncoder.decode(data)
+    if (multiCodecValue !== JSON_MULTICODEC_VARINT) {
+      throw new CredoError('Not a JSON multicodec data')
+    }
+    inputDocument = JsonEncoder.fromUint8Array(data.subarray(multiCodecByteLength))
+  } catch (error) {
+    throw new PeerDidResolutionError(`Encoded document of did ${did} is not JSON: ${error}`, 'invalidDidDocument', {
+      cause: error instanceof Error ? error : undefined,
+    })
+  }
+
+  if (!inputDocument || typeof inputDocument !== 'object' || Array.isArray(inputDocument)) {
+    throw new PeerDidResolutionError(`Encoded document of did ${did} is not a JSON object`, 'invalidDidDocument')
+  }
+  const inputDocumentJson = inputDocument as Record<string, unknown>
+  if (inputDocumentJson.id !== undefined) {
+    throw new PeerDidResolutionError(`Input document of did ${did} must not have an id`, 'invalidDidDocument')
+  }
+
+  const items = [
+    inputDocumentJson.verificationMethod,
+    inputDocumentJson.service,
+    ...VERIFICATION_RELATIONSHIPS.map((relationship) => inputDocumentJson[relationship]),
+  ].flatMap((value) => (Array.isArray(value) ? value : []))
+  for (const item of items) {
+    const id = item && typeof item === 'object' ? (item as Record<string, unknown>).id : undefined
+    if (typeof id === 'string' && ABSOLUTE_IRI_RE.test(id)) {
+      throw new PeerDidResolutionError(
+        `Input document of did ${did} must only have relative identifiers, but has '${id}'`,
+        'invalidDidDocument'
+      )
     }
   }
-  return methods
+
+  return inputDocumentJson
 }
 
 /**
- * Ed25519 `did:key` values derived from a long-form `did:peer:4` document (authentication + assertion).
- * Lets a mediator match forward `next` (often did:peer:4) to CM2 keylist entries registered as did:key.
+ * Decode the document of a long form did:peer:4 and contextualize it for `resolvedDid`, which is either form of
+ * the same DID and defaults to the long form.
+ *
+ * @see https://identity.foundation/peer-did-method-spec/#resolving-a-didpeer4
  */
-export function getEd25519DidKeysFromLongFormDidPeer4(did: string): string[] {
-  if (!isLongFormDidPeer4(did)) {
-    return []
-  }
-  try {
-    const doc = didToNumAlgo4DidDocument(did)
-    const vms = [
-      ...collectVerificationMethodsFromPurpose(doc, doc.authentication),
-      ...collectVerificationMethodsFromPurpose(doc, doc.assertionMethod),
-    ]
-    const didKeys = new Set<string>()
-    for (const vm of vms) {
-      try {
-        const jwk = getPublicJwkFromVerificationMethod(vm)
-        if (jwk.is(Ed25519PublicJwk)) {
-          didKeys.add(new DidKey(jwk).did)
-        }
-      } catch {}
-    }
-    return [...didKeys]
-  } catch {
-    return []
-  }
-}
-
-export function didToNumAlgo4DidDocument(did: string) {
+export function didToNumAlgo4DidDocument(did: string, resolvedDid?: string) {
   const parsed = parseDid(did)
 
   const match = parsed.did.match(LONG_RE)
   if (!match) {
-    throw new CredoError(`Invalid long form algo 4 did:peer: ${parsed.did}`)
+    throw new PeerDidResolutionError(`Invalid long form algo 4 did:peer: ${parsed.did}`, 'invalidDid')
   }
   const [, hash, encodedDocument] = match
   if (hash !== hashEncodedDocument(encodedDocument)) {
-    throw new CredoError(`Hash is invalid for did: ${did}`)
+    throw new PeerDidResolutionError(`Hash is invalid for did: ${did}`, 'invalidDid')
   }
 
-  const { data } = MultiBaseEncoder.decode(encodedDocument)
-  const [multiCodecValue, multiCodecByteLength] = VarintEncoder.decode(data)
-  if (multiCodecValue !== JSON_MULTICODEC_VARINT) {
-    throw new CredoError('Not a JSON multicodec data')
+  const longFormDid = parsed.did
+  const shortFormDid = `did:peer:4${hash}`
+  const contextDid = resolvedDid ? parseDid(resolvedDid).did : longFormDid
+  if (contextDid !== longFormDid && contextDid !== shortFormDid) {
+    throw new CredoError(`Did ${contextDid} is not a form of did:peer:4 ${longFormDid}`)
   }
-  const didDocumentJson = JsonEncoder.fromUint8Array(data.subarray(multiCodecByteLength))
 
-  didDocumentJson.id = parsed.did
-  didDocumentJson.alsoKnownAs = [parsed.did.slice(0, did.lastIndexOf(':'))]
+  const didDocumentJson = decodeInputDocument(longFormDid, encodedDocument)
+
+  didDocumentJson.id = contextDid
+  didDocumentJson.alsoKnownAs = [contextDid === longFormDid ? shortFormDid : longFormDid]
 
   // Populate all verification methods without controller
   const addControllerIfNotPresent = (item: unknown) => {
     if (Array.isArray(item)) item.forEach(addControllerIfNotPresent)
 
     if (item && typeof item === 'object' && (item as Record<string, unknown>).controller === undefined) {
-      ;(item as Record<string, unknown>).controller = parsed.did
+      ;(item as Record<string, unknown>).controller = contextDid
     }
   }
 
   addControllerIfNotPresent(didDocumentJson.verificationMethod)
-  addControllerIfNotPresent(didDocumentJson.authentication)
-  addControllerIfNotPresent(didDocumentJson.assertionMethod)
-  addControllerIfNotPresent(didDocumentJson.keyAgreement)
-  addControllerIfNotPresent(didDocumentJson.capabilityDelegation)
-  addControllerIfNotPresent(didDocumentJson.capabilityInvocation)
+  for (const relationship of VERIFICATION_RELATIONSHIPS) {
+    addControllerIfNotPresent(didDocumentJson[relationship])
+  }
 
   const didDocument = JsonTransformer.fromJSON(didDocumentJson, DidDocument)
   return didDocument
 }
 
+/**
+ * The long form of a resolved did:peer:4 document: its `id`, or for a short form the `alsoKnownAs` entry
+ * that hashes to it. Undefined for any other document.
+ */
+export function getLongFormDidPeer4(didDocument: DidDocument): string | undefined {
+  if (isLongFormDidPeer4(didDocument.id)) return didDocument.id
+  if (!isShortFormDidPeer4(didDocument.id)) return undefined
+
+  return didDocument.alsoKnownAs?.find(
+    (alias) => isLongFormDidPeer4(alias) && areEquivalentDidPeer4Forms(alias, didDocument.id)
+  )
+}
+
+/**
+ * Create the short and long form of a new did:peer:4 from its input document.
+ *
+ * Only for creating a DID: the long form encodes the document as serialized here, so a resolved document that is
+ * encoded again can give another DID. Use {@link getLongFormDidPeer4} to get the long form of a resolved document.
+ */
 export function didDocumentToNumAlgo4Did(didDocument: DidDocument) {
   const didDocumentJson = didDocument.toJSON()
 

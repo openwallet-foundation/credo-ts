@@ -8,15 +8,37 @@ import {
   VarintEncoder,
 } from '../../../../../utils'
 import { DidDocument } from '../../../domain'
-import { verkeyToDidKey } from '../../../helpers'
 import {
   areEquivalentDidPeer4Forms,
   didDocumentToNumAlgo4Did,
   didToNumAlgo4DidDocument,
-  getEd25519DidKeysFromLongFormDidPeer4,
+  getLongFormDidPeer4,
 } from '../peerDidNumAlgo4'
 import didPeer4zQmd8Cp from './__fixtures__/didPeer4zQmd8Cp.json'
 import didPeer4zQmUJdJ from './__fixtures__/didPeer4zQmUJdJ.json'
+
+const toLongFormDid = (payload: Uint8Array) => {
+  const encodedDocument = MultiBaseEncoder.encode(payload, 'base58btc')
+  const hash = MultiBaseEncoder.encode(
+    MultiHashEncoder.encode(TypedArrayEncoder.fromUtf8String(encodedDocument), 'sha-256'),
+    'base58btc'
+  )
+  return `did:peer:4${hash}:${encodedDocument}`
+}
+
+const inputDocumentToLongFormDid = (inputDocument: unknown) =>
+  toLongFormDid(
+    TypedArrayEncoder.concat([
+      VarintEncoder.encode(0x0200),
+      TypedArrayEncoder.fromUtf8String(JSON.stringify(inputDocument)),
+    ])
+  )
+
+const verificationMethod = {
+  id: '#key-1',
+  type: 'Ed25519VerificationKey2018',
+  publicKeyBase58: 'ByHnpUCFb1vAfh9CFZ8ZkmUZguURW8nSw889hy6rD8L7',
+}
 
 describe('peerDidNumAlgo4', () => {
   describe('didToNumAlgo4DidDocument', () => {
@@ -25,19 +47,124 @@ describe('peerDidNumAlgo4', () => {
     })
 
     it.each([
-      new Uint8Array([0x80, 0x80, 0x80, 0x80, 0x80, 0x80]),
-      TypedArrayEncoder.concat([VarintEncoder.encode(0x0201), TypedArrayEncoder.fromUtf8String('{}')]),
-      VarintEncoder.encode(0x0200),
-      TypedArrayEncoder.concat([new Uint8Array([0x80, 0x84, 0x00]), TypedArrayEncoder.fromUtf8String('{}')]),
-    ])('rejects malformed JSON multicodec prefix %j', (payload) => {
-      const encodedDocument = MultiBaseEncoder.encode(payload, 'base58btc')
-      const hash = MultiBaseEncoder.encode(
-        MultiHashEncoder.encode(TypedArrayEncoder.fromUtf8String(encodedDocument), 'sha-256'),
-        'base58btc'
-      )
-      const did = `did:peer:4${hash}:${encodedDocument}`
+      { payload: new Uint8Array([0x80, 0x80, 0x80, 0x80, 0x80, 0x80]), code: 'invalidDidDocument' },
+      {
+        payload: TypedArrayEncoder.concat([VarintEncoder.encode(0x0201), TypedArrayEncoder.fromUtf8String('{}')]),
+        code: 'invalidDidDocument',
+      },
+      // Too short to be an encoded document at all
+      { payload: VarintEncoder.encode(0x0200), code: 'invalidDid' },
+      {
+        payload: TypedArrayEncoder.concat([new Uint8Array([0x80, 0x84, 0x00]), TypedArrayEncoder.fromUtf8String('{}')]),
+        code: 'invalidDidDocument',
+      },
+    ])('rejects malformed JSON multicodec prefix %j', ({ payload, code }) => {
+      expect(() => didToNumAlgo4DidDocument(toLongFormDid(payload))).toThrow(expect.objectContaining({ code }))
+    })
 
-      expect(() => didToNumAlgo4DidDocument(did)).toThrow()
+    it.each([
+      { name: 'is not a JSON object', inputDocument: [verificationMethod] },
+      { name: 'has an id', inputDocument: { id: 'did:example:123', verificationMethod: [verificationMethod] } },
+      {
+        name: 'has an absolute verification method id',
+        inputDocument: { verificationMethod: [{ ...verificationMethod, id: 'did:example:123#key-1' }] },
+      },
+      {
+        name: 'has an absolute embedded verification method id',
+        inputDocument: { authentication: [{ ...verificationMethod, id: 'did:example:123#key-1' }] },
+      },
+      {
+        name: 'has an absolute service id',
+        inputDocument: {
+          service: [
+            { id: 'did:example:123#service-0', type: 'DIDCommMessaging', serviceEndpoint: 'https://a.example' },
+          ],
+        },
+      },
+    ])('rejects an input document that $name', ({ inputDocument }) => {
+      expect(() => didToNumAlgo4DidDocument(inputDocumentToLongFormDid(inputDocument))).toThrow(
+        expect.objectContaining({ code: 'invalidDidDocument' })
+      )
+    })
+
+    test('accepts relative identifiers and absolute references in the input document', () => {
+      const did = inputDocumentToLongFormDid({
+        verificationMethod: [verificationMethod],
+        authentication: ['#key-1', 'did:example:123#key-1'],
+        service: [{ id: 'didcomm', type: 'DIDCommMessaging', serviceEndpoint: 'https://a.example' }],
+      })
+
+      expect(didToNumAlgo4DidDocument(did).authentication).toEqual(['#key-1', 'did:example:123#key-1'])
+    })
+
+    test('rejects a long form whose hash does not match its document', () => {
+      const did = didPeer4zQmUJdJ.id.replace(
+        /^did:peer:4z.{46}/,
+        `did:peer:4${didPeer4zQmd8Cp.alsoKnownAs[0].slice(10)}`
+      )
+
+      expect(() => didToNumAlgo4DidDocument(did)).toThrow(expect.objectContaining({ code: 'invalidDid' }))
+    })
+
+    test('contextualizes the long form with the short form in alsoKnownAs', () => {
+      const longFormDid = didPeer4zQmUJdJ.id
+      const shortFormDid = didPeer4zQmUJdJ.alsoKnownAs[0]
+
+      const didDocument = didToNumAlgo4DidDocument(longFormDid)
+
+      expect(didDocument.id).toBe(longFormDid)
+      expect(didDocument.alsoKnownAs).toEqual([shortFormDid])
+    })
+
+    test('contextualizes the short form with the long form in alsoKnownAs', () => {
+      const longFormDid = didPeer4zQmUJdJ.id
+      const shortFormDid = didPeer4zQmUJdJ.alsoKnownAs[0]
+
+      const didDocument = didToNumAlgo4DidDocument(longFormDid, shortFormDid)
+
+      expect(didDocument.id).toBe(shortFormDid)
+      expect(didDocument.alsoKnownAs).toEqual([longFormDid])
+      expect(didDocument.verificationMethod?.map((method) => method.controller)).toEqual(
+        didDocument.verificationMethod?.map(() => shortFormDid)
+      )
+      const [{ id }] = didDocument.verificationMethod ?? []
+      expect(didDocument.dereferenceKey(`${shortFormDid}${id}`).id).toBe(id)
+    })
+
+    test('derives alsoKnownAs from the hash for a long form DID URL with a colon in its query', () => {
+      const longFormDid = didPeer4zQmUJdJ.id
+      const shortFormDid = didPeer4zQmUJdJ.alsoKnownAs[0]
+
+      const didDocument = didToNumAlgo4DidDocument(`${longFormDid}?versionTime=2026-01-01T00:00:00Z`)
+
+      expect(didDocument.id).toBe(longFormDid)
+      expect(didDocument.alsoKnownAs).toEqual([shortFormDid])
+    })
+
+    test('throws when contextualizing for a DID that is not a form of it', () => {
+      expect(() => didToNumAlgo4DidDocument(didPeer4zQmUJdJ.id, didPeer4zQmd8Cp.alsoKnownAs[0])).toThrow(
+        /is not a form of did:peer:4/
+      )
+    })
+  })
+
+  describe('getLongFormDidPeer4', () => {
+    test('returns the long form of a long or a short form did:peer:4 document', () => {
+      const longFormDid = didPeer4zQmUJdJ.id
+      const shortFormDid = didPeer4zQmUJdJ.alsoKnownAs[0]
+
+      expect(getLongFormDidPeer4(didToNumAlgo4DidDocument(longFormDid))).toBe(longFormDid)
+      expect(getLongFormDidPeer4(didToNumAlgo4DidDocument(longFormDid, shortFormDid))).toBe(longFormDid)
+    })
+
+    test('ignores an alsoKnownAs entry that is not the long form of the short form', () => {
+      const shortFormDid = didPeer4zQmUJdJ.alsoKnownAs[0]
+
+      expect(getLongFormDidPeer4(new DidDocument({ id: shortFormDid }))).toBeUndefined()
+      expect(
+        getLongFormDidPeer4(new DidDocument({ id: shortFormDid, alsoKnownAs: [didPeer4zQmd8Cp.id] }))
+      ).toBeUndefined()
+      expect(getLongFormDidPeer4(new DidDocument({ id: 'did:example:123' }))).toBeUndefined()
     })
   })
 
@@ -49,19 +176,6 @@ describe('peerDidNumAlgo4', () => {
       const didDocument = JsonTransformer.fromJSON(didPeer4zQmUJdJ, DidDocument)
 
       expect(didDocumentToNumAlgo4Did(didDocument)).toEqual({ longFormDid, shortFormDid })
-    })
-  })
-
-  describe('getEd25519DidKeysFromLongFormDidPeer4', () => {
-    test('maps long-form did:peer:4 auth keys to did:key for keylist / forward matching', () => {
-      const longFormDid = didPeer4zQmUJdJ.id
-      const expectedDidKey = verkeyToDidKey('7H8ScGrunfcGBwMhhRakDMYguLAWiNWhQ2maYH84J8fE')
-      expect(getEd25519DidKeysFromLongFormDidPeer4(longFormDid)).toContain(expectedDidKey)
-    })
-
-    test('returns empty for short-form did:peer:4', () => {
-      const shortForm = didPeer4zQmUJdJ.alsoKnownAs[0]
-      expect(getEd25519DidKeysFromLongFormDidPeer4(shortForm)).toEqual([])
     })
   })
 

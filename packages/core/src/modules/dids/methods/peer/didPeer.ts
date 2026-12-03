@@ -1,14 +1,13 @@
 import { CredoError } from '../../../../error'
 
-import { getAlternativeDidsForNumAlgo4Did } from './peerDidNumAlgo4'
+import { getAlternativeDidsForNumAlgo4Did, isLongFormDidPeer4, isShortFormDidPeer4 } from './peerDidNumAlgo4'
 
+// Numalgo 4 has its own patterns in peerDidNumAlgo4
 const PEER_DID_REGEX =
-  /^did:peer:(([01](z)([1-9a-km-zA-HJ-NP-Z]{5,200}))|(2((\.[AEVID](z)([1-9a-km-zA-HJ-NP-Z]{5,200}))+(\.(S)[0-9a-zA-Z=]*)*))|([4](z[1-9a-km-zA-HJ-NP-Z]{46})(:z[1-9a-km-zA-HJ-NP-Z]{6,}){0,1}))$/
+  /^did:peer:(([01](z)([1-9a-km-zA-HJ-NP-Z]{5,200}))|(2((\.[AEVID](z)([1-9a-km-zA-HJ-NP-Z]{5,200}))+(\.(S)[0-9a-zA-Z=]*)*)))$/
 
 export function isValidPeerDid(did: string): boolean {
-  const isValid = PEER_DID_REGEX.test(did)
-
-  return isValid
+  return PEER_DID_REGEX.test(did) || isShortFormDidPeer4(did) || isLongFormDidPeer4(did)
 }
 
 export enum PeerDidNumAlgo {

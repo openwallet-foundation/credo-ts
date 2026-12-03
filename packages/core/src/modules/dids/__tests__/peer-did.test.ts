@@ -194,4 +194,19 @@ describe('peer dids', () => {
     expect(resolvedDidDocument).toBeInstanceOf(DidDocument)
     expect(resolvedDidDocument?.toJSON()).toMatchObject(didPeer1zQmY)
   })
+
+  test.each([
+    { name: 'an invalid peer did', did: 'did:peer:9z6Mk', error: 'invalidDid' },
+    {
+      name: 'a short form did:peer:4 without a stored long form',
+      did: 'did:peer:4zQmd8CpeFPci817KDsbSAKWcXAE2mjvCQSasRewvbSF54Bd',
+      error: 'notFound',
+    },
+    { name: 'a method 1 peer did without a stored document', did: didPeer1zQmY.id, error: 'notFound' },
+  ])('resolving $name returns $error', async ({ did, error }) => {
+    const result = await new PeerDidResolver().resolve(agentContext, did)
+
+    expect(result.didDocument).toBeNull()
+    expect(result.didResolutionMetadata.error).toBe(error)
+  })
 })

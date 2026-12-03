@@ -1458,7 +1458,7 @@ describe('W3cV2SdJwtCredentialService', () => {
         const [shortFormDid] = getAlternativeDidsForNumAlgo4Did(longFormDid) ?? []
 
         await expect(signPresentationBoundTo([`${longFormDid}#key-1`], shortFormDid)).rejects.toThrow(
-          `Presentation holder '${shortFormDid}' is not the id of its did document '${longFormDid}'`
+          `Presentation holder '${shortFormDid}' is not the did '${longFormDid}'`
         )
       })
 

@@ -9,7 +9,6 @@ import { DidsModuleConfig } from '../DidsModuleConfig'
 import { DidDocument } from '../domain'
 import type { DidResolver } from '../domain/DidResolver'
 import { parseDid } from '../domain/parse'
-import { getAlternativeDidsForNumAlgo4Did } from '../methods/peer/peerDidNumAlgo4'
 import { DidRepository } from '../repository'
 import type { DidResolutionOptions, DidResolutionResult, ParsedDid } from '../types'
 
@@ -176,12 +175,9 @@ export class DidResolverService {
     await cache.remove(agentContext, cacheKey, { scope: cacheScope })
   }
 
-  /**
-   * A short form did:peer:4 resolves to the document of its long form, which is bound to it by hash.
-   */
   private ensureDidDocumentIdMatchesDid(parsed: ParsedDid, result: DidResolutionResult): DidResolutionResult {
     const id = result.didDocument?.id
-    if (!id || id === parsed.did || getAlternativeDidsForNumAlgo4Did(id)?.includes(parsed.did)) return result
+    if (!id || id === parsed.did) return result
 
     return {
       didDocument: null,
