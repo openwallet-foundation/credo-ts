@@ -30,7 +30,9 @@ import {
 import { DidCommMediatorPickupStrategy } from '../DidCommMediatorPickupStrategy'
 import { DidCommMediationRole } from '../models/DidCommMediationRole'
 import { DidCommMediationState } from '../models/DidCommMediationState'
-import { DidCommMediationRecord } from '../repository'
+import { KeylistUpdateActionV2 } from '../protocol/v2/messages'
+import { DidCommMediationRecord, DidCommMediationRepository } from '../repository'
+import { DidCommMediationRecipientService } from '../services'
 
 const getRecipientAgentOptions = (
   useDidKeyInProtocols = true,
@@ -540,5 +542,135 @@ describe('DidCommMediationRecipientApi live mode', () => {
     emitSocketClosed()
     await vi.advanceTimersByTimeAsync(1000)
     expect(messagePickupApi.pickupMessages).toHaveBeenCalledTimes(4)
+  })
+})
+
+describe('DidCommMediationRecipientApi provision', () => {
+  const agents: Array<{ shutdown(): Promise<void> }> = []
+
+  afterEach(async () => {
+    for (const agent of agents.splice(0)) {
+      await agent.shutdown()
+    }
+  })
+
+  async function connectRecipientToMediator() {
+    const mediatorMessages = new Subject<SubjectMessage>()
+    const recipientMessages = new Subject<SubjectMessage>()
+    const subjectMap = { 'rxjs:mediator': mediatorMessages }
+
+    const mediatorAgent = new Agent(getMediatorAgentOptions())
+    mediatorAgent.didcomm.registerOutboundTransport(new SubjectOutboundTransport(subjectMap))
+    mediatorAgent.didcomm.registerInboundTransport(new SubjectInboundTransport(mediatorMessages))
+    await mediatorAgent.initialize()
+    agents.push(mediatorAgent)
+
+    const mediatorOutOfBandRecord = await mediatorAgent.didcomm.oob.createInvitation({
+      label: 'mediator invitation',
+      handshake: true,
+      handshakeProtocols: [DidCommHandshakeProtocol.DidExchange],
+    })
+
+    // Without a mediator invitation in the config, provision only runs when the test calls it
+    const recipientAgent = new Agent(
+      getRecipientAgentOptions(undefined, undefined, {
+        transports: {
+          inbound: [new SubjectInboundTransport(recipientMessages)],
+          outbound: [new SubjectOutboundTransport(subjectMap)],
+        },
+      })
+    )
+    await recipientAgent.initialize()
+    agents.push(recipientAgent)
+
+    const { connectionRecord } = await recipientAgent.didcomm.oob.receiveInvitation(
+      mediatorOutOfBandRecord.outOfBandInvitation,
+      { label: 'recipient' }
+    )
+    if (!connectionRecord) {
+      throw new Error('expected connectionRecord')
+    }
+    const mediatorConnection = await recipientAgent.didcomm.connections.returnWhenIsConnected(connectionRecord.id)
+
+    return { mediatorAgent, recipientAgent, mediatorConnection }
+  }
+
+  test('requests mediation again when an earlier request was never granted', async () => {
+    const { mediatorAgent, recipientAgent, mediatorConnection } = await connectRecipientToMediator()
+    // Saved but never sent, like a request whose send failed
+    const { mediationRecord: neverGranted } = await recipientAgent.dependencyManager
+      .resolve(DidCommMediationRecipientService)
+      .createRequest(recipientAgent.context, mediatorConnection)
+
+    const mediation = await recipientAgent.didcomm.mediationRecipient.provision(mediatorConnection)
+
+    expect(mediation.id).not.toBe(neverGranted.id)
+    expect(mediation.state).toBe(DidCommMediationState.Granted)
+    expect(await recipientAgent.didcomm.mediationRecipient.findByConnectionId(mediatorConnection.id)).toMatchObject({
+      id: mediation.id,
+    })
+    expect(await recipientAgent.didcomm.mediationRecipient.findDefaultMediator()).toMatchObject({ id: mediation.id })
+    expect(
+      await mediatorAgent.dependencyManager.resolve(DidCommMediationRepository).getAll(mediatorAgent.context)
+    ).toHaveLength(1)
+  })
+
+  test('sets a mediation granted after its wait timed out as the default', async () => {
+    const { mediatorAgent, recipientAgent, mediatorConnection } = await connectRecipientToMediator()
+    // Granted without becoming the default, like a grant that arrived after provision stopped waiting
+    const grantedLate = await recipientAgent.didcomm.mediationRecipient.requestAndAwaitGrant(mediatorConnection)
+
+    const mediation = await recipientAgent.didcomm.mediationRecipient.provision(mediatorConnection)
+
+    expect(mediation.id).toBe(grantedLate.id)
+    expect(await recipientAgent.didcomm.mediationRecipient.findDefaultMediator()).toMatchObject({ id: grantedLate.id })
+    expect(
+      await mediatorAgent.dependencyManager.resolve(DidCommMediationRepository).getAll(mediatorAgent.context)
+    ).toHaveLength(1)
+  })
+
+  test('runs the v2 keylist update when it sets a mediation granted after its wait timed out as the default', async () => {
+    const agentConfig = getAgentConfig('Mediation: Provision Recipient')
+    const agentContext = getAgentContext({ agentConfig })
+    const connection = getMockConnection({ state: DidCommDidExchangeState.Completed, didcommVersion: 'v2' })
+    const grantedLate = new DidCommMediationRecord({
+      connectionId: connection.id,
+      role: DidCommMediationRole.Recipient,
+      state: DidCommMediationState.Granted,
+      threadId: 'threadId',
+    })
+    const mediationRecipientService = {
+      findByConnectionId: vi.fn(async () => grantedLate),
+      setDefaultMediator: vi.fn(async () => {}),
+      keylistUpdateAndAwaitV2: vi.fn(async () => grantedLate),
+    }
+    const stop$ = new Subject<boolean>()
+    const api = new DidCommMediationRecipientApi(
+      mediationRecipientService as never,
+      { getById: async () => connection } as never,
+      {} as never,
+      {} as never,
+      new EventEmitter(agentConfig.agentDependencies, stop$),
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      agentConfig.logger,
+      agentContext,
+      stop$,
+      new DidCommMediationRecipientModuleConfig({})
+    )
+    const requestAndAwaitGrant = vi.spyOn(api, 'requestAndAwaitGrant')
+
+    await api.provision(connection)
+
+    expect(requestAndAwaitGrant).not.toHaveBeenCalled()
+    expect(mediationRecipientService.setDefaultMediator).toHaveBeenCalledWith(agentContext, grantedLate)
+    expect(mediationRecipientService.keylistUpdateAndAwaitV2).toHaveBeenCalledWith(
+      agentContext,
+      grantedLate,
+      [{ recipientDid: connection.did, action: KeylistUpdateActionV2.add }],
+      15000
+    )
   })
 })
