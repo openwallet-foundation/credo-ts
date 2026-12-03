@@ -1,6 +1,6 @@
 import { InjectionSymbols } from '../../constants'
 import type { DependencyManager, InjectionToken } from '../../plugins'
-import { AgentConfig } from '../AgentConfig'
+import type { AgentConfig } from '../AgentConfig'
 import type { AgentContextProvider } from './AgentContextProvider'
 
 export class AgentContext {
@@ -52,7 +52,8 @@ export class AgentContext {
    * Convenience method to access the agent config for the current context.
    */
   public get config() {
-    return this.dependencyManager.resolve(AgentConfig)
+    // Resolved by symbol, as importing the AgentConfig class here would be an import cycle
+    return this.dependencyManager.resolve<AgentConfig>(InjectionSymbols.AgentConfig)
   }
 
   /**

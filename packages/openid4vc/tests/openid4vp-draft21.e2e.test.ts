@@ -12,6 +12,7 @@ import {
 import express, { type Express } from 'express'
 import { InMemoryWalletModule } from '../../../tests/InMemoryWalletModule'
 import { setupNockToExpress } from '../../../tests/nockToExpress'
+import { addTrustedCertificates, trustDids } from '../../core/tests'
 import { TenantsModule } from '../../tenants/src'
 import { OpenId4VcModule, OpenId4VcVerificationSessionState, type OpenId4VcVerifierModuleConfigOptions } from '../src'
 import type { AgentType } from './utils'
@@ -69,6 +70,8 @@ describe('OpenID4VP Draft 21', () => {
       '96213c3d7fc8d4d6754c7a0fd969598f',
       global.fetch
     )) as unknown as typeof verifier
+    // The verifier also issues the credentials used in the tests
+    verifier.agent.config.setTrustedIssuersForVerification(trustDids(verifier.did))
 
     clearNock = setupNockToExpress(baseUrl, expressApp)
   })
@@ -112,8 +115,8 @@ describe('OpenID4VP Draft 21', () => {
       record: SdJwtVcRecord.fromSdJwtVc(signedSdJwtVc),
     })
 
-    holder.agent.x509.config.addTrustedCertificate(certificate)
-    verifier.agent.x509.config.addTrustedCertificate(certificate)
+    addTrustedCertificates(holder.agent.config, certificate)
+    addTrustedCertificates(verifier.agent.config, certificate)
 
     const presentationDefinition = {
       id: 'OpenBadgeCredential',
@@ -370,7 +373,7 @@ describe('OpenID4VP Draft 21', () => {
       issuer: 'C=DE',
     })
 
-    verifier.agent.x509.config.setTrustedCertificates([issuerCertificate])
+    verifier.agent.config.setTrustedIssuers([{ method: 'x509', issuance: [issuerCertificate] }])
 
     const parsedDid = parseDid(verifier.kid)
     if (!parsedDid.fragment) {
@@ -410,8 +413,8 @@ describe('OpenID4VP Draft 21', () => {
       record: MdocRecord.fromMdoc(signedMdoc),
     })
 
-    holder.agent.x509.config.addTrustedCertificate(rawCertificate)
-    verifier.agent.x509.config.addTrustedCertificate(rawCertificate)
+    addTrustedCertificates(holder.agent.config, rawCertificate)
+    addTrustedCertificates(verifier.agent.config, rawCertificate)
 
     const presentationDefinition = {
       id: 'mDL-sample-req',

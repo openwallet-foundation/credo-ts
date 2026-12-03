@@ -24,6 +24,7 @@ import type { IssuerMetadataResult } from '@openid4vc/openid4vci'
 import nock from 'nock'
 import { InMemoryWalletModule } from '../../../../../tests/InMemoryWalletModule'
 import { transformPrivateKeyToPrivateJwk } from '../../../../askar/src'
+import { trustDids } from '../../../../core/tests'
 import { agentDependencies } from '../../../../node/src'
 import { OpenId4VcModule } from '../../OpenId4VcModule'
 import {
@@ -35,7 +36,10 @@ import { OpenId4VciAuthorizationFlow } from '../OpenId4VciHolderServiceOptions'
 import { animoOpenIdPlaygroundDraft11SdJwtVc, matrrLaunchpadDraft11JwtVcJson, waltIdDraft11JwtVcJson } from './fixtures'
 
 const holder = new Agent({
-  config: {},
+  config: {
+    // Issuer of the animo openid4vc playground credential
+    getTrustedIssuersForVerification: trustDids('did:key:z6Mkh5HNPCCJWZn6WRLjRPttyvYZBskZUdSJfTiZwcUSieqx'),
+  },
   dependencies: agentDependencies,
   modules: {
     openid4vc: new OpenId4VcModule(),
@@ -435,9 +439,16 @@ describe('OpenId4VcHolder', () => {
   })
 
   describe('type of an issued credential', () => {
+    const getTrustedIssuersForVerification = holder.config.getTrustedIssuersForVerification
+
+    beforeEach(() => {
+      holder.config.setTrustedIssuersForVerification(trustDids(holderDid))
+    })
+
     afterEach(() => {
       nock.cleanAll()
-      holder.x509.config.setTrustedCertificates(undefined)
+      holder.config.setTrustedIssuers(undefined)
+      holder.config.setTrustedIssuersForVerification(getTrustedIssuersForVerification)
     })
 
     const handleCredentialResponse = (
@@ -470,6 +481,7 @@ describe('OpenId4VcHolder', () => {
       } = await holder.dids.create<KeyDidCreateOptions>({ method: 'key', options: { keyId: issuerKey.keyId } })
       if (!issuerDid) throw new Error('expected did')
       const issuerDidKey = DidKey.fromDid(issuerDid)
+      holder.config.setTrustedIssuersForVerification(trustDids(issuerDid))
 
       const { encoded } = await holder.w3cCredentials.signCredential({
         format: ClaimFormat.JwtVc,
@@ -585,7 +597,7 @@ describe('OpenId4VcHolder', () => {
         ),
         issuer: 'C=NL',
       })
-      holder.x509.config.setTrustedCertificates([issuerCertificate])
+      holder.config.setTrustedIssuers([{ method: 'x509', issuance: [issuerCertificate] }])
 
       const deviceKey = Kms.PublicJwk.fromPublicJwk(
         (await holder.kms.createKey({ type: { kty: 'EC', crv: 'P-256' } })).publicJwk

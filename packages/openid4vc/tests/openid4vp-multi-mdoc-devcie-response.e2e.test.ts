@@ -1,5 +1,6 @@
 import { Kms, Mdoc, MdocDeviceResponse } from '@credo-ts/core'
 import { InMemoryWalletModule } from '../../../tests/InMemoryWalletModule'
+import { addTrustedCertificates } from '../../core/tests'
 import { OpenId4VcModule, OpenId4VcVerificationSessionState, type OpenId4VcVerifierModuleConfigOptions } from '../src'
 import type { AgentType } from './utils'
 import { createAgentFromModules } from './utils'
@@ -53,7 +54,7 @@ describe('OpenId4Vc', () => {
         },
       },
     })
-    verifier.agent.x509.config.addTrustedCertificate(certificate.toString('pem'))
+    addTrustedCertificates(verifier.agent.config, certificate.toString('pem'))
 
     const holderKey = Kms.PublicJwk.fromPublicJwk(
       (
@@ -159,7 +160,7 @@ describe('OpenId4Vc', () => {
     })
 
     await deviceResponse.verify(verifier.agent.context, {
-      trustedCertificates: [certificate.toString('pem')],
+      trustedIssuers: [{ method: 'x509', issuance: [certificate.toString('pem')] }],
       sessionTranscriptOptions: {
         type: 'openId4VpDcApiDraft24',
         clientId: verificationSession.requestPayload.client_id as string,
@@ -204,7 +205,7 @@ describe('OpenId4Vc', () => {
         },
       },
     })
-    verifier.agent.x509.config.addTrustedCertificate(certificate)
+    addTrustedCertificates(verifier.agent.config, certificate)
 
     const holderKey = Kms.PublicJwk.fromPublicJwk(
       (await verifier.agent.kms.createKey({ type: { crv: 'P-256', kty: 'EC' } })).publicJwk
@@ -342,11 +343,13 @@ describe('OpenId4Vc', () => {
       const certificateTwo = await createCertificate()
 
       // Only the issuer of doc type 'two' is trusted for doc type 'two'
-      verifier.agent.x509.config.setTrustedCertificatesForVerification((_agentContext, { verification }) => {
-        if (verification.type !== 'credential' || !(verification.credential instanceof Mdoc)) return []
-        return verification.credential.docType === 'one'
-          ? [certificateOne.toString('pem')]
-          : [certificateTwo.toString('pem')]
+      verifier.agent.config.setTrustedIssuersForVerification(async (_agentContext, { signer, verification }) => {
+        if (signer.method !== 'x509') return undefined
+        if (verification.type !== 'openId4VpCredential' || !(verification.credential instanceof Mdoc)) {
+          return { trustedIssuers: [] }
+        }
+        const certificate = verification.credential.docType === 'one' ? certificateOne : certificateTwo
+        return { trustedIssuers: [{ method: 'x509', issuance: [certificate.toString('pem')] }] }
       })
 
       const holderKey = Kms.PublicJwk.fromPublicJwk(

@@ -4,6 +4,7 @@ import { AuthorizationFlow } from '@openid4vc/openid4vci'
 import express, { type Express } from 'express'
 import { InMemoryWalletModule } from '../../../tests/InMemoryWalletModule'
 import { setupNockToExpress } from '../../../tests/nockToExpress'
+import { addTrustedCertificates } from '../../core/tests'
 import {
   authorizationCodeGrantIdentifier,
   OpenId4VcIssuanceSessionState,
@@ -149,8 +150,8 @@ describe('OpenId4Vc (Wallet Initiated Presentation During Issuance)', () => {
       global.fetch
     )
 
-    holder.agent.x509.config.addTrustedCertificate(issuer.certificate)
-    issuer.agent.x509.config.addTrustedCertificate(issuer.certificate)
+    addTrustedCertificates(holder.agent.config, issuer.certificate)
+    addTrustedCertificates(issuer.agent.config, issuer.certificate)
 
     clearNock = setupNockToExpress(baseUrl, expressApp)
   })

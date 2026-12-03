@@ -1,4 +1,8 @@
-import type { GetTrustedIssuersForVerification, VerificationSigner } from './agent/TrustedIssuersForVerification'
+import type {
+  GetTrustedIssuersForVerification,
+  TrustedIssuer,
+  VerificationSigner,
+} from './agent/TrustedIssuersForVerification'
 import type { Logger } from './logger'
 import { Ed25519PublicJwk, PublicJwk } from './modules/kms'
 import type { FetchLimits } from './utils/fetch'
@@ -54,13 +58,23 @@ export interface InitConfig {
   fetchLimits?: FetchLimits
 
   /**
+   * Issuers that are trusted for every verification, used when `getTrustedIssuersForVerification` is not set or
+   * returns `undefined`. Only the entries with the method of the signer (did, jwk or x509) are used.
+   *
+   * Nothing is trusted by default: a signer is rejected when no trusted issuers are configured for its method.
+   */
+  trustedIssuers?: TrustedIssuer[]
+
+  /**
    * Optional callback to dynamically resolve trusted issuers for a verification context.
    *
-   * This is the primary trust anchor resolution hook. It is called before the X.509-module-level
-   * `getTrustedCertificatesForVerification` callback and before the global `trustedCertificates` list.
+   * This is the primary trust anchor resolution hook. It is called before the `trustedIssuers`.
+   *
+   * Nothing is trusted by default: did, jwk and x509 signers are rejected when no trusted issuers are
+   * resolved.
    *
    * Return `{ trustedIssuers: [] }` to hard-reject (trust nothing, skip remaining fallbacks).
-   * Return `undefined` to fall through to the next resolution layer.
+   * Return `undefined` to fall back to `trustedIssuers`.
    *
    * Extension packages (e.g. `@credo-ts/openid4vc`) export additional verification types that can
    * be composed into the `AdditionalVerificationTypes` generic parameter to get full type coverage

@@ -1,12 +1,11 @@
 import { DeviceNamespaces, DeviceSignedItems } from '@owf/mdoc'
 import type { AgentContext } from '../../agent'
+import type { TrustedIssuerX509 } from '../../agent/TrustedIssuersForVerification'
 import { TypedArrayEncoder } from '../../utils/TypedArrayEncoder'
 import type { PublicJwk } from '../kms'
 import { assertStatusListSignerKeyPurpose } from '../token-status-list/assertStatusListSignerKeyPurpose'
-import { convertLegacyTrustedCertificates } from '../x509/utils/convertLegacyTrustedCertificates'
 import type { X509Certificate } from '../x509/X509Certificate'
 import { X509CertificateCache } from '../x509/X509CertificateCache'
-import type { X509VerificationTrustedCertificates } from '../x509/X509ModuleConfig'
 import { MdocError } from './MdocError'
 import type { MdocNameSpaces } from './MdocOptions'
 import { isMdocSupportedSignatureAlgorithm, mdocSupportedSignatureAlgorithms } from './mdocSupportedAlgs'
@@ -55,12 +54,12 @@ export interface MdocTrustedCertificate {
  */
 export function convertMdocTrustedCertificates(
   agentContext: AgentContext,
-  trustedCertificates: Array<string | X509Certificate> | X509VerificationTrustedCertificates[]
+  trustedIssuers: TrustedIssuerX509[]
 ): MdocTrustedCertificate[] {
   const parse = (certificate: string | X509Certificate) =>
     X509CertificateCache.parseCertificate(agentContext, certificate)
 
-  return convertLegacyTrustedCertificates(trustedCertificates).map(({ issuance, status }) => {
+  return trustedIssuers.map(({ issuance, status }) => {
     const parsedIssuance = issuance.map(parse)
 
     return {

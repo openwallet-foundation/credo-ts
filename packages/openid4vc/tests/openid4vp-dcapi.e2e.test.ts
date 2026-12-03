@@ -10,6 +10,7 @@ import {
   X509Service,
 } from '@credo-ts/core'
 import { InMemoryWalletModule } from '../../../tests/InMemoryWalletModule'
+import { addTrustedCertificates, trustDids } from '../../core/tests'
 import { TenantsModule } from '../../tenants/src'
 import {
   OpenId4VcModule,
@@ -186,6 +187,8 @@ describe('OpenId4VP DC API', () => {
       },
       '96213c3d7fc8d4d6754c7a0fd969598f'
     )) as unknown as typeof verifier
+    // The verifier also issues the sd-jwt vc used in the tests
+    verifier.agent.config.setTrustedIssuersForVerification(trustDids(verifier.did))
 
     openIdVerifier = await verifier.agent.openid4vc.verifier.createVerifier()
 
@@ -225,7 +228,7 @@ describe('OpenId4VP DC API', () => {
       },
     })
 
-    verifier.agent.x509.config.setTrustedCertificates([selfSignedCertificate.toString('pem')])
+    verifier.agent.config.setTrustedIssuers([{ method: 'x509', issuance: [selfSignedCertificate.toString('pem')] }])
 
     const parsedDid = parseDid(verifier.kid)
     if (!parsedDid.fragment) {
@@ -270,8 +273,8 @@ describe('OpenId4VP DC API', () => {
       }),
     })
 
-    holder.agent.x509.config.addTrustedCertificate(verifierCertificate)
-    verifier.agent.x509.config.addTrustedCertificate(verifierCertificate)
+    addTrustedCertificates(holder.agent.config, verifierCertificate)
+    addTrustedCertificates(verifier.agent.config, verifierCertificate)
   })
 
   afterEach(async () => {

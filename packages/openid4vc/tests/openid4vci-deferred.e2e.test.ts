@@ -25,6 +25,7 @@ import { randomUUID } from 'crypto'
 import express, { type Express } from 'express'
 import { InMemoryWalletModule } from '../../../tests/InMemoryWalletModule'
 import { setupNockToExpress } from '../../../tests/nockToExpress'
+import { trustDids } from '../../core/tests'
 import { TenantsModule } from '../../tenants/src'
 import {
   OpenId4VcIssuanceSessionRepository,
@@ -191,9 +192,16 @@ describe('OpenId4Vci (Deferred)', () => {
         openid4vc: new OpenId4VcModule(),
         inMemory: new InMemoryWalletModule(),
         tenants: new TenantsModule(),
-        x509: new X509Module({
-          trustedCertificates: [
-            `-----BEGIN CERTIFICATE-----
+      },
+      '96213c3d7fc8d4d6754c7a0fd969598e',
+      global.fetch,
+      {
+        getTrustedIssuersForVerification: trustDids(issuer1.did),
+        trustedIssuers: [
+          {
+            method: 'x509',
+            issuance: [
+              `-----BEGIN CERTIFICATE-----
 MIIBdTCCARugAwIBAgIUHsSmbGuWAVZVXjqoidqAVClGx4YwCgYIKoZIzj0EAwIw
 GzEZMBcGA1UEAwwQR2VybWFuIFJlZ2lzdHJhcjAeFw0yNTAzMzAxOTU4NTFaFw0y
 NjAzMzAxOTU4NTFaMBsxGTAXBgNVBAMMEEdlcm1hbiBSZWdpc3RyYXIwWTATBgcq
@@ -203,11 +211,10 @@ EzARgg9mdW5rZS13YWxsZXQuZGUwHQYDVR0OBBYEFMxnKLkGifbTKrxbGXcFXK6R
 FQd3MAoGCCqGSM49BAMCA0gAMEUCIQD4RiLJeuVDrEHSvkPiPfBvMxAXRC6PuExo
 pUGCFdfNLQIgHGSa5u5ZqUtCrnMiaEageO71rjzBlov0YUH4+6ELioY=
 -----END CERTIFICATE-----`,
-          ],
-        }),
-      },
-      '96213c3d7fc8d4d6754c7a0fd969598e',
-      global.fetch
+            ],
+          },
+        ],
+      }
     )) as unknown as typeof holder
     holder1 = await createTenantForAgent(holder.agent, 'hTenant1')
 
@@ -481,7 +488,7 @@ pUGCFdfNLQIgHGSa5u5ZqUtCrnMiaEageO71rjzBlov0YUH4+6ELioY=
     })
 
     const holderTenant = await holder.agent.modules.tenants.getTenantAgent({ tenantId: holder1.tenantId })
-    holderTenant.x509.config.setTrustedCertificates([issuerCertificate.toString('pem')])
+    holderTenant.config.setTrustedIssuers([{ method: 'x509', issuance: [issuerCertificate.toString('pem')] }])
 
     const resolvedCredentialOffer = await holderTenant.openid4vc.holder.resolveCredentialOffer(credentialOffer)
 

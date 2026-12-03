@@ -26,7 +26,6 @@ import {
   w3cDate,
   X509ExtendedKeyUsage,
   X509KeyUsage,
-  X509Module,
   X509Service,
 } from '@credo-ts/core'
 import { decodeJwt, Oauth2ErrorCodes, Oauth2ServerErrorResponseError } from '@openid4vc/oauth2'
@@ -35,6 +34,7 @@ import nock from 'nock'
 import { filter, firstValueFrom } from 'rxjs'
 import { InMemoryWalletModule } from '../../../tests/InMemoryWalletModule'
 import { setupNockToExpress } from '../../../tests/nockToExpress'
+import { addTrustedCertificates, trustDids } from '../../core/tests'
 import { TenantsModule } from '../../tenants/src'
 import { TenantSessionCoordinator } from '../../tenants/src/context/TenantSessionCoordinator'
 import {
@@ -115,9 +115,15 @@ describe('OpenID4VP 1.0', () => {
         openid4vc: new OpenId4VcModule(),
         inMemory: new InMemoryWalletModule(),
         tenants: new TenantsModule(),
-        x509: new X509Module({
-          trustedCertificates: [
-            `-----BEGIN CERTIFICATE-----
+      },
+      '96213c3d7fc8d4d6754c7a0fd969598e',
+      global.fetch,
+      {
+        trustedIssuers: [
+          {
+            method: 'x509',
+            issuance: [
+              `-----BEGIN CERTIFICATE-----
 MIIBdTCCARugAwIBAgIUHsSmbGuWAVZVXjqoidqAVClGx4YwCgYIKoZIzj0EAwIw
 GzEZMBcGA1UEAwwQR2VybWFuIFJlZ2lzdHJhcjAeFw0yNTAzMzAxOTU4NTFaFw0y
 NjAzMzAxOTU4NTFaMBsxGTAXBgNVBAMMEEdlcm1hbiBSZWdpc3RyYXIwWTATBgcq
@@ -127,11 +133,13 @@ EzARgg9mdW5rZS13YWxsZXQuZGUwHQYDVR0OBBYEFMxnKLkGifbTKrxbGXcFXK6R
 FQd3MAoGCCqGSM49BAMCA0gAMEUCIQD4RiLJeuVDrEHSvkPiPfBvMxAXRC6PuExo
 pUGCFdfNLQIgHGSa5u5ZqUtCrnMiaEageO71rjzBlov0YUH4+6ELioY=
 -----END CERTIFICATE-----`,
-          ],
-        }),
-      },
-      '96213c3d7fc8d4d6754c7a0fd969598e',
-      global.fetch
+            ],
+          },
+        ],
+        // Trusts the dids the verifier tenants sign requests with, resolved lazily as they're created later
+        getTrustedIssuersForVerification: (agentContext, options) =>
+          trustDids(verifier1.did, verifier2.did)(agentContext, options),
+      }
     )) as unknown as typeof holder
     holder1 = await createTenantForAgent(holder.agent, 'hTenant1')
 
@@ -148,7 +156,11 @@ pUGCFdfNLQIgHGSa5u5ZqUtCrnMiaEageO71rjzBlov0YUH4+6ELioY=
         tenants: new TenantsModule(),
       },
       '96213c3d7fc8d4d6754c7a0fd969598f',
-      global.fetch
+      global.fetch,
+      {
+        // The verifier issues the credentials itself. Set in the init config so the verifier tenants inherit it.
+        getTrustedIssuersForVerification: (agentContext, options) => trustDids(verifier.did)(agentContext, options),
+      }
     )) as unknown as typeof verifier
     verifier1 = await createTenantForAgent(verifier.agent, 'vTenant1')
     verifier2 = await createTenantForAgent(verifier.agent, 'vTenant2')
@@ -794,7 +806,7 @@ pUGCFdfNLQIgHGSa5u5ZqUtCrnMiaEageO71rjzBlov0YUH4+6ELioY=
       extensions: { subjectAlternativeName: { name: [{ type: 'dns', value: 'localhost' }] } },
     })
 
-    verifier.agent.x509.config.addTrustedCertificate(certificate.toString('base64'))
+    addTrustedCertificates(verifier.agent.config, certificate.toString('base64'))
 
     await expect(
       verifier.agent.openid4vc.verifier.createAuthorizationRequest({
@@ -837,8 +849,8 @@ pUGCFdfNLQIgHGSa5u5ZqUtCrnMiaEageO71rjzBlov0YUH4+6ELioY=
     })
 
     const rawCertificate = certificate.toString('base64')
-    holder.agent.x509.config.addTrustedCertificate(rawCertificate)
-    verifier.agent.x509.config.addTrustedCertificate(rawCertificate)
+    addTrustedCertificates(holder.agent.config, rawCertificate)
+    addTrustedCertificates(verifier.agent.config, rawCertificate)
 
     const { authorizationRequest, verificationSession } =
       await verifier.agent.openid4vc.verifier.createAuthorizationRequest({
@@ -958,8 +970,8 @@ pUGCFdfNLQIgHGSa5u5ZqUtCrnMiaEageO71rjzBlov0YUH4+6ELioY=
     const rawCertificate = certificate.toString('base64')
     await holder.agent.sdJwtVc.store({ record: SdJwtVcRecord.fromSdJwtVc(signedSdJwtVc) })
 
-    holder.agent.x509.config.addTrustedCertificate(rawCertificate)
-    verifier.agent.x509.config.addTrustedCertificate(rawCertificate)
+    addTrustedCertificates(holder.agent.config, rawCertificate)
+    addTrustedCertificates(verifier.agent.config, rawCertificate)
 
     const dcqlQuery = {
       credentials: [
@@ -1344,7 +1356,7 @@ pUGCFdfNLQIgHGSa5u5ZqUtCrnMiaEageO71rjzBlov0YUH4+6ELioY=
         })
       }
 
-      return undefined
+      return { trustedIssuers: [{ method: 'did', issuance: verifier.did }] }
     }
     verifier.agent.context.config.setTrustedIssuersForVerification(getTrustedIssuersForVerification)
 
@@ -1407,6 +1419,58 @@ pUGCFdfNLQIgHGSa5u5ZqUtCrnMiaEageO71rjzBlov0YUH4+6ELioY=
     expect(presentation?.typeMetadata).toMatchObject({ vct: presentedVct, extends: requestedVct })
   })
 
+  it('uses the trusted issuers of the agent config only after the callback had no result for the credential type', async () => {
+    const openIdVerifier = await verifier.agent.openid4vc.verifier.createVerifier()
+
+    const signedSdJwtVc = await verifier.agent.sdJwtVc.sign({
+      holder: { method: 'did', didUrl: holder.kid },
+      issuer: { method: 'did', didUrl: verifier.kid },
+      payload: { vct: 'OpenBadgeCredential', university: 'innsbruck' },
+    })
+    const credentialRecord = await holder.agent.sdJwtVc.store({ record: SdJwtVcRecord.fromSdJwtVc(signedSdJwtVc) })
+
+    // The callback rejects the issuer for the credential type, so the agent config that trusts it must not be used
+    verifier.agent.config.setTrustedIssuers([{ method: 'did', issuance: verifier.did }])
+    verifier.agent.config.setTrustedIssuersForVerification(async (_agentContext, { verification }) =>
+      verification.type === 'credential' ? { trustedIssuers: [] } : undefined
+    )
+
+    const { authorizationRequest, verificationSession } =
+      await verifier.agent.openid4vc.verifier.createAuthorizationRequest({
+        verifierId: openIdVerifier.verifierId,
+        requestSigner: { method: 'none' },
+        responseMode: 'direct_post',
+        dcql: {
+          query: {
+            credentials: [{ id: 'degree', format: 'dc+sd-jwt', meta: { vct_values: ['OpenBadgeCredential'] } }],
+          },
+        },
+        version: 'v1',
+      })
+
+    const resolvedAuthorizationRequest =
+      await holder.agent.openid4vc.holder.resolveOpenId4VpAuthorizationRequest(authorizationRequest)
+
+    const { serverResponse } = await holder.agent.openid4vc.holder.acceptOpenId4VpAuthorizationRequest({
+      authorizationRequestPayload: resolvedAuthorizationRequest.authorizationRequestPayload,
+      dcql: {
+        credentials: {
+          degree: [
+            { claimFormat: ClaimFormat.SdJwtDc, credentialRecord, disclosedPayload: { university: 'innsbruck' } },
+          ],
+        },
+      },
+    })
+    expect(serverResponse).toMatchObject({ status: 400 })
+
+    const updatedVerificationSession = await waitForVerificationSessionRecordSubject(verifier.replaySubject, {
+      contextCorrelationId: verifier.agent.context.contextCorrelationId,
+      state: OpenId4VcVerificationSessionState.Error,
+      verificationSessionId: verificationSession.id,
+    })
+    expect(updatedVerificationSession.errorMessage).toContain(`Signer did ${verifier.did} is not trusted`)
+  })
+
   describe('verifiedAuthorizationResponseHandler', () => {
     const presentOpenBadge = async () => {
       const openIdVerifier = await verifier.agent.openid4vc.verifier.createVerifier()
@@ -1417,6 +1481,8 @@ pUGCFdfNLQIgHGSa5u5ZqUtCrnMiaEageO71rjzBlov0YUH4+6ELioY=
         payload: { vct: 'OpenBadgeCredential', university: 'innsbruck' },
       })
       const credentialRecord = await holder.agent.sdJwtVc.store({ record: SdJwtVcRecord.fromSdJwtVc(signedSdJwtVc) })
+      // The request is signed by the root verifier, not one of its tenants
+      holder.agent.config.setTrustedIssuersForVerification(trustDids(verifier.did))
 
       const { authorizationRequest, verificationSession } =
         await verifier.agent.openid4vc.verifier.createAuthorizationRequest({
@@ -1544,8 +1610,8 @@ pUGCFdfNLQIgHGSa5u5ZqUtCrnMiaEageO71rjzBlov0YUH4+6ELioY=
     const rawCertificate = certificate.toString('base64')
     await holder.agent.sdJwtVc.store({ record: SdJwtVcRecord.fromSdJwtVc(signedSdJwtVc) })
 
-    holder.agent.x509.config.addTrustedCertificate(rawCertificate)
-    verifier.agent.x509.config.addTrustedCertificate(rawCertificate)
+    addTrustedCertificates(holder.agent.config, rawCertificate)
+    addTrustedCertificates(verifier.agent.config, rawCertificate)
 
     const dcqlQuery = {
       credentials: [
@@ -1811,8 +1877,8 @@ pUGCFdfNLQIgHGSa5u5ZqUtCrnMiaEageO71rjzBlov0YUH4+6ELioY=
     await holder.agent.sdJwtVc.store({ record: SdJwtVcRecord.fromSdJwtVc(signedSdJwtVc) })
     await holder.agent.sdJwtVc.store({ record: SdJwtVcRecord.fromSdJwtVc(signedSdJwtVc2) })
 
-    holder.agent.x509.config.addTrustedCertificate(rawCertificate)
-    verifier.agent.x509.config.addTrustedCertificate(rawCertificate)
+    addTrustedCertificates(holder.agent.config, rawCertificate)
+    addTrustedCertificates(verifier.agent.config, rawCertificate)
 
     const dcqlQuery = {
       credentials: [
@@ -2192,8 +2258,8 @@ pUGCFdfNLQIgHGSa5u5ZqUtCrnMiaEageO71rjzBlov0YUH4+6ELioY=
     await holder.agent.sdJwtVc.store({ record: SdJwtVcRecord.fromSdJwtVc(signedSdJwtVc) })
     await holder.agent.sdJwtVc.store({ record: SdJwtVcRecord.fromSdJwtVc(signedSdJwtVc2) })
 
-    holder.agent.x509.config.addTrustedCertificate(rawCertificate)
-    verifier.agent.x509.config.addTrustedCertificate(rawCertificate)
+    addTrustedCertificates(holder.agent.config, rawCertificate)
+    addTrustedCertificates(verifier.agent.config, rawCertificate)
 
     const dcqlQuery = {
       credentials: [
@@ -2603,7 +2669,7 @@ pUGCFdfNLQIgHGSa5u5ZqUtCrnMiaEageO71rjzBlov0YUH4+6ELioY=
       issuer: 'C=DE',
     })
 
-    verifier.agent.x509.config.setTrustedCertificates([issuerCertificate.toString('pem')])
+    verifier.agent.config.setTrustedIssuers([{ method: 'x509', issuance: [issuerCertificate.toString('pem')] }])
 
     const holderKey = Kms.PublicJwk.fromPublicJwk(
       (
@@ -2645,8 +2711,8 @@ pUGCFdfNLQIgHGSa5u5ZqUtCrnMiaEageO71rjzBlov0YUH4+6ELioY=
       record: MdocRecord.fromMdoc(signedMdoc),
     })
 
-    holder.agent.x509.config.addTrustedCertificate(rawCertificate)
-    verifier.agent.x509.config.addTrustedCertificate(rawCertificate)
+    addTrustedCertificates(holder.agent.config, rawCertificate)
+    addTrustedCertificates(verifier.agent.config, rawCertificate)
 
     const dcqlQuery = {
       credentials: [
@@ -2739,7 +2805,7 @@ pUGCFdfNLQIgHGSa5u5ZqUtCrnMiaEageO71rjzBlov0YUH4+6ELioY=
       issuer: 'C=DE',
     })
 
-    verifier.agent.x509.config.setTrustedCertificates([issuerCertificate.toString('pem')])
+    verifier.agent.config.setTrustedIssuers([{ method: 'x509', issuance: [issuerCertificate.toString('pem')] }])
 
     const parsedDid = parseDid(verifier.kid)
     if (!parsedDid.fragment) {
@@ -2786,8 +2852,8 @@ pUGCFdfNLQIgHGSa5u5ZqUtCrnMiaEageO71rjzBlov0YUH4+6ELioY=
       record: MdocRecord.fromMdoc(signedMdoc),
     })
 
-    holder.agent.x509.config.addTrustedCertificate(rawCertificate)
-    verifier.agent.x509.config.addTrustedCertificate(rawCertificate)
+    addTrustedCertificates(holder.agent.config, rawCertificate)
+    addTrustedCertificates(verifier.agent.config, rawCertificate)
 
     const dcqlQuery = {
       credentials: [
@@ -3113,7 +3179,7 @@ pUGCFdfNLQIgHGSa5u5ZqUtCrnMiaEageO71rjzBlov0YUH4+6ELioY=
       },
     })
 
-    verifier.agent.x509.config.setTrustedCertificates([selfSignedCertificate.toString('pem')])
+    verifier.agent.config.setTrustedIssuers([{ method: 'x509', issuance: [selfSignedCertificate.toString('pem')] }])
 
     const parsedDid = parseDid(verifier.kid)
     if (!parsedDid.fragment) {
@@ -3167,20 +3233,20 @@ pUGCFdfNLQIgHGSa5u5ZqUtCrnMiaEageO71rjzBlov0YUH4+6ELioY=
       record: MdocRecord.fromMdoc(signedMdoc),
     })
 
-    holder.agent.x509.config.addTrustedCertificate(rawCertificate)
-    verifier.agent.x509.config.addTrustedCertificate(rawCertificate)
+    addTrustedCertificates(holder.agent.config, rawCertificate)
+    addTrustedCertificates(verifier.agent.config, rawCertificate)
 
     const trustedIssuersQueryIds: Array<string | undefined> = []
     const getTrustedIssuersForVerification: GetTrustedIssuersForVerification<
       VerificationSigner,
       OpenId4VcVerificationTypes
-    > = async (_agentContext, { verification }) => {
+    > = async (_agentContext, { signer, verification }) => {
       if (verification.type === 'openId4VpCredential') {
         trustedIssuersQueryIds.push(verification.dcql?.credentialQueryId)
       }
 
-      // Fall back to the trusted certificates configured above
-      return undefined
+      // Trust the did that issued the sd-jwt vc, and fall back to the trusted certificates configured above for the mdoc
+      return signer.method === 'did' ? { trustedIssuers: [{ method: 'did', issuance: verifier.did }] } : undefined
     }
     verifier.agent.context.config.setTrustedIssuersForVerification(getTrustedIssuersForVerification)
 
@@ -3509,8 +3575,8 @@ pUGCFdfNLQIgHGSa5u5ZqUtCrnMiaEageO71rjzBlov0YUH4+6ELioY=
     const akiBase64Url = TypedArrayEncoder.toBase64Url(TypedArrayEncoder.fromHex(akiValue))
 
     // Set trusted certificates
-    verifier.agent.x509.config.setTrustedCertificates([rootCertificate.toString('pem')])
-    holder.agent.x509.config.setTrustedCertificates([rootCertificate.toString('pem')])
+    verifier.agent.config.setTrustedIssuers([{ method: 'x509', issuance: [rootCertificate.toString('pem')] }])
+    holder.agent.config.setTrustedIssuers([{ method: 'x509', issuance: [rootCertificate.toString('pem')] }])
 
     // Sign and store SD-JWT-VC with x5c containing only the leaf certificate
     const signedSdJwtVc = await verifier.agent.sdJwtVc.sign({
@@ -3576,8 +3642,8 @@ pUGCFdfNLQIgHGSa5u5ZqUtCrnMiaEageO71rjzBlov0YUH4+6ELioY=
       },
     })
 
-    holder.agent.x509.config.addTrustedCertificate(verifierCertificate.toString('base64'))
-    verifier.agent.x509.config.addTrustedCertificate(verifierCertificate.toString('base64'))
+    addTrustedCertificates(holder.agent.config, verifierCertificate.toString('base64'))
+    addTrustedCertificates(verifier.agent.config, verifierCertificate.toString('base64'))
 
     // Create DCQL query with trusted_authorities specifying the AKI
     const dcqlQuery = {
@@ -3770,8 +3836,8 @@ pUGCFdfNLQIgHGSa5u5ZqUtCrnMiaEageO71rjzBlov0YUH4+6ELioY=
     })
 
     // Set trusted certificates
-    verifier.agent.x509.config.setTrustedCertificates([rootCertificate.toString('pem')])
-    holder.agent.x509.config.setTrustedCertificates([rootCertificate.toString('pem')])
+    verifier.agent.config.setTrustedIssuers([{ method: 'x509', issuance: [rootCertificate.toString('pem')] }])
+    holder.agent.config.setTrustedIssuers([{ method: 'x509', issuance: [rootCertificate.toString('pem')] }])
 
     // Sign and store SD-JWT-VC with x5c containing only the leaf certificate
     const signedSdJwtVc = await verifier.agent.sdJwtVc.sign({
@@ -3805,8 +3871,8 @@ pUGCFdfNLQIgHGSa5u5ZqUtCrnMiaEageO71rjzBlov0YUH4+6ELioY=
       },
     })
 
-    holder.agent.x509.config.addTrustedCertificate(verifierCertificate.toString('base64'))
-    verifier.agent.x509.config.addTrustedCertificate(verifierCertificate.toString('base64'))
+    addTrustedCertificates(holder.agent.config, verifierCertificate.toString('base64'))
+    addTrustedCertificates(verifier.agent.config, verifierCertificate.toString('base64'))
 
     // Create DCQL query with DIFFERENT AKI value that doesn't match the credential
     const wrongAkiValue = TypedArrayEncoder.toBase64Url(new Uint8Array(20).fill(0xff))

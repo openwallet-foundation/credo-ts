@@ -188,9 +188,7 @@ export class W3cV2SdJwtCredentialService {
       const issuerVerificationMethod = issuer.verificationMethod
       const issuerPublicKey = getPublicJwkFromVerificationMethod(issuerVerificationMethod)
 
-      // Ensure the issuer is trusted according to the (optional) `getTrustedIssuersForVerification`
-      // callback. For did-based issuers this is a no-op when no trusted issuers are configured,
-      // preserving the previous "trust any valid signature" behavior. Throws when the issuer is not trusted.
+      // Throws when the issuer is not trusted, which includes when no trusted issuers are configured
       await TrustedIssuerContext.ensureTrustedCredentialSigner(
         agentContext,
         {

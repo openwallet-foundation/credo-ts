@@ -143,7 +143,7 @@ describe('mdoc device-response status list verification', () => {
 
     await expect(
       deviceResponse.verify(agent.context, {
-        trustedCertificates: [{ issuance: [rootCertificate.toString('base64')] }],
+        trustedIssuers: [{ method: 'x509', issuance: [rootCertificate.toString('base64')] }],
         sessionTranscriptOptions,
       })
     ).resolves.toEqual({
@@ -160,7 +160,7 @@ describe('mdoc device-response status list verification', () => {
 
     await expect(
       deviceResponse.verify(agent.context, {
-        trustedCertificates: [{ issuance: [rootCertificate.toString('base64')] }],
+        trustedIssuers: [{ method: 'x509', issuance: [rootCertificate.toString('base64')] }],
         sessionTranscriptOptions,
       })
     ).rejects.toThrow(`Mdoc with doctype ${docType} is not valid`)
@@ -200,7 +200,7 @@ describe('mdoc device-response status list verification', () => {
 
     await expect(
       deviceResponse.verify(agent.context, {
-        trustedCertificates: [{ issuance: [rootCertificate.toString('base64')] }],
+        trustedIssuers: [{ method: 'x509', issuance: [rootCertificate.toString('base64')] }],
         sessionTranscriptOptions,
       })
     ).rejects.toThrow('Trusted status list chain does not match the trusted issuance chain')
@@ -215,8 +215,9 @@ describe('mdoc device-response status list verification', () => {
 
     await expect(
       deviceResponse.verify(agent.context, {
-        trustedCertificates: [
+        trustedIssuers: [
           {
+            method: 'x509',
             issuance: [rootCertificate.toString('base64')],
             status: [statusRoot.toString('base64')],
           },
@@ -242,8 +243,9 @@ describe('mdoc device-response status list verification', () => {
       const deviceResponse = await createDeviceResponse(await signMdoc(leafCertificate, statusListUri))
 
       return deviceResponse.verify(agent.context, {
-        trustedCertificates: [
+        trustedIssuers: [
           {
+            method: 'x509',
             issuance: [rootCertificate.toString('base64')],
             status: [statusRoot.toString('base64')],
           },
@@ -286,7 +288,7 @@ describe('mdoc device-response status list verification', () => {
 
       await expect(
         deviceResponse.verify(agent.context, {
-          trustedCertificates: [{ issuance: [rootCertificate.toString('base64')] }],
+          trustedIssuers: [{ method: 'x509', issuance: [rootCertificate.toString('base64')] }],
           sessionTranscriptOptions,
         })
       ).resolves.toEqual({

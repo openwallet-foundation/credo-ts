@@ -192,7 +192,7 @@ describe('mdoc service test', () => {
     })
 
     const { isValid } = await mdoc.verify(agentContext, {
-      trustedCertificates: [{ issuance: [certificate.toString('base64')] }],
+      trustedIssuers: [{ method: 'x509', issuance: [certificate.toString('base64')] }],
     })
     expect(isValid).toBeTruthy()
   })
@@ -279,7 +279,9 @@ describe('mdoc service test', () => {
     })
 
     const x = await mdoc.verify(agentContext, {
-      trustedCertificates: [{ issuance: [certificate.toString('base64')], status: [certificate.toString('base64')] }],
+      trustedIssuers: [
+        { method: 'x509', issuance: [certificate.toString('base64')], status: [certificate.toString('base64')] },
+      ],
     })
 
     expect(x.isValid).toBeTruthy()
@@ -311,7 +313,7 @@ describe('mdoc service test', () => {
     })
 
     const { isValid } = await mdoc.verify(agentContext, {
-      trustedCertificates: [certificate.toString('base64')],
+      trustedIssuers: [{ method: 'x509', issuance: [certificate.toString('base64')] }],
     })
     expect(isValid).toBeTruthy()
   })
@@ -368,7 +370,7 @@ describe('mdoc service test', () => {
     })
 
     const verifyResult = await mdoc.verify(agentContext, {
-      trustedCertificates: [{ issuance: [certificate.toString('base64')] }],
+      trustedIssuers: [{ method: 'x509', issuance: [certificate.toString('base64')] }],
     })
     expect(verifyResult).toEqual({
       error: "Country name (C) must be present in the issuer certificate's subject distinguished name",
@@ -418,7 +420,7 @@ describe('mdoc service test', () => {
           clientId: 'something',
           responseUri: 'something',
         },
-        trustedCertificates: [{ issuance: [certificate.toString('pem')] }],
+        trustedIssuers: [{ method: 'x509', issuance: [certificate.toString('pem')] }],
       })
     ).rejects.toThrow('Mdoc with doctype org.iso.18013.5.1.mDL is not valid')
   })
@@ -486,7 +488,9 @@ describe('mdoc service test', () => {
     })
 
     const result = await mdoc.verify(agentContext, {
-      trustedCertificates: [{ issuance: [certificate.toString('base64')], status: [certificate.toString('base64')] }],
+      trustedIssuers: [
+        { method: 'x509', issuance: [certificate.toString('base64')], status: [certificate.toString('base64')] },
+      ],
     })
 
     expect(result.isValid).toBe(true)
@@ -526,7 +530,9 @@ describe('mdoc service test', () => {
     })
 
     const result = await mdoc.verify(agentContext, {
-      trustedCertificates: [{ issuance: [certificate.toString('base64')], status: [certificate2.toString('base64')] }],
+      trustedIssuers: [
+        { method: 'x509', issuance: [certificate.toString('base64')], status: [certificate2.toString('base64')] },
+      ],
     })
 
     expect(result.isValid).toBe(true)
@@ -566,7 +572,7 @@ describe('mdoc service test', () => {
     })
 
     const result = await mdoc.verify(agentContext, {
-      trustedCertificates: [{ issuance: [certificate.toString('base64'), certificate2.toString('base64')] }],
+      trustedIssuers: [{ method: 'x509', issuance: [certificate.toString('base64'), certificate2.toString('base64')] }],
     })
 
     expect(result).toEqual({
@@ -602,7 +608,7 @@ describe('mdoc service test', () => {
     })
 
     const result = await mdoc.verify(agentContext, {
-      trustedCertificates: [{ issuance: [certificate.toString('base64')], status: [] }],
+      trustedIssuers: [{ method: 'x509', issuance: [certificate.toString('base64')], status: [] }],
     })
 
     expect(result.isValid).toBe(false)
@@ -634,7 +640,7 @@ describe('mdoc service test', () => {
     })
 
     const result = await mdoc.verify(agentContext, {
-      trustedCertificates: [{ issuance: [certificate.toString('base64')] }],
+      trustedIssuers: [{ method: 'x509', issuance: [certificate.toString('base64')] }],
     })
 
     expect(result.isValid).toBe(true)
@@ -670,7 +676,7 @@ describe('mdoc service test', () => {
     })
 
     const result = await mdoc.verify(agentContext, {
-      trustedCertificates: [{ issuance: [rootCertificate.toString('base64')] }],
+      trustedIssuers: [{ method: 'x509', issuance: [rootCertificate.toString('base64')] }],
     })
 
     expect(result.isValid).toBe(true)
@@ -722,7 +728,7 @@ describe('mdoc service test', () => {
     })
 
     const result = await mdoc.verify(agentContext, {
-      trustedCertificates: [{ issuance: [rootCertificate.toString('base64')] }],
+      trustedIssuers: [{ method: 'x509', issuance: [rootCertificate.toString('base64')] }],
     })
 
     expect(result.isValid).toBe(true)
@@ -793,8 +799,9 @@ describe('mdoc service test', () => {
     })
 
     const result = await mdoc.verify(agentContext, {
-      trustedCertificates: [
+      trustedIssuers: [
         {
+          method: 'x509',
           issuance: [issuanceRootCertificate.toString('base64')],
           status: [statusRootCertificate.toString('base64')],
         },
@@ -869,8 +876,9 @@ describe('mdoc service test', () => {
     })
 
     const result = await mdoc.verify(agentContext, {
-      trustedCertificates: [
+      trustedIssuers: [
         {
+          method: 'x509',
           issuance: [issuanceRootCertificate.toString('base64'), statusRootCertificate.toString('base64')],
         },
       ],
@@ -940,8 +948,12 @@ describe('mdoc service test', () => {
       const mdoc = await signMdocWithStatusListSigner(statusCertificate, 'key-purpose-allowed')
 
       const result = await mdoc.verify(agentContext, {
-        trustedCertificates: [
-          { issuance: [certificate.toString('base64')], status: [statusCertificate.toString('base64')] },
+        trustedIssuers: [
+          {
+            method: 'x509',
+            issuance: [certificate.toString('base64')],
+            status: [statusCertificate.toString('base64')],
+          },
         ],
       })
 
@@ -953,8 +965,12 @@ describe('mdoc service test', () => {
       const mdoc = await signMdocWithStatusListSigner(statusCertificate, 'key-purpose-rejected')
 
       const result = await mdoc.verify(agentContext, {
-        trustedCertificates: [
-          { issuance: [certificate.toString('base64')], status: [statusCertificate.toString('base64')] },
+        trustedIssuers: [
+          {
+            method: 'x509',
+            issuance: [certificate.toString('base64')],
+            status: [statusCertificate.toString('base64')],
+          },
         ],
       })
 
@@ -973,8 +989,12 @@ describe('mdoc service test', () => {
       const mdoc = await signMdocWithStatusListSigner(statusCertificate, 'key-purpose-key-usage')
 
       const result = await mdoc.verify(agentContext, {
-        trustedCertificates: [
-          { issuance: [certificate.toString('base64')], status: [statusCertificate.toString('base64')] },
+        trustedIssuers: [
+          {
+            method: 'x509',
+            issuance: [certificate.toString('base64')],
+            status: [statusCertificate.toString('base64')],
+          },
         ],
       })
 
@@ -1007,7 +1027,7 @@ describe('mdoc service test', () => {
       const mdoc = await signMdocWithStatusListSigner(certificate, 'key-purpose-same-certificate')
 
       const result = await mdoc.verify(agentContext, {
-        trustedCertificates: [{ issuance: [certificate.toString('base64')] }],
+        trustedIssuers: [{ method: 'x509', issuance: [certificate.toString('base64')] }],
       })
 
       expect(result.isValid).toBe(true)
@@ -1021,7 +1041,7 @@ describe('mdoc service test', () => {
     const mdoc = Mdoc.fromBase64Url(sprindFunkeTestVectorBase64Url)
     const now = new Date('2024-08-12T14:50:42.124Z')
     const result = await mdoc.verify(agentContext, {
-      trustedCertificates: [sprindFunkeX509TrustedCertificate],
+      trustedIssuers: [{ method: 'x509', issuance: [sprindFunkeX509TrustedCertificate] }],
       now,
     })
 

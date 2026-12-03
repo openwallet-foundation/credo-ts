@@ -339,7 +339,7 @@ export class Issuer extends BaseAgent<{
       issuer: 'C=DE',
     })
 
-    issuer.agent.x509.config.setTrustedCertificates([issuerCertificate])
+    issuer.agent.config.setTrustedIssuers([{ method: 'x509', issuance: [issuerCertificate] }])
     console.log('Set the following certificate for the holder to verify mdoc credentials.')
     console.log(issuerCertificate.toString('base64'))
 

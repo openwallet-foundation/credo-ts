@@ -178,6 +178,7 @@ describe('TokenStatusListService', () => {
       await expect(
         jwsService.verifyJws(agentContext, {
           jws: result.statusList as string,
+          allowedJwsSignerMethods: ['did'],
           resolveJwsSigner: () => ({ method: 'did', didUrl, jwk: key }),
         })
       ).resolves.toBeTruthy()

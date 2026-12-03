@@ -10,7 +10,7 @@ const agent = new Agent({
   dependencies: agentDependencies,
   modules: {
     dids: { resolvers: [new WebDidResolver()] },
-    x509: { trustedCertificates: [certificate] },
+    x509: { revocationCheck: { timeoutMs: 10000 } },
     askar: new AskarModule({ askar, store }),
   },
 })

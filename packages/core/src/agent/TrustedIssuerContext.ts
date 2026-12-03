@@ -1,5 +1,6 @@
 import { CredoError } from '../error'
 import { parseDid } from '../modules/dids'
+import { PublicJwk } from '../modules/kms'
 import { X509CertificateCache } from '../modules/x509/X509CertificateCache'
 import { X509Service } from '../modules/x509/X509Service'
 import type { AgentContext } from './context'
@@ -21,18 +22,34 @@ type TrustedIssuerForSigner<SignerMethod extends VerificationSigner['method']> =
 
 // biome-ignore lint/complexity/noStaticOnlyClass: no explanation
 export class TrustedIssuerContext {
+  /**
+   * Resolves the trusted issuers for the signer with the `getTrustedIssuersForVerification` callback, falling back
+   * to the `trustedIssuers` of the agent config.
+   */
   public static async getTrustedIssuersForVerification<
     Signer extends VerificationSigner,
     AdditionalVerificationTypes extends { type: string } = never,
   >(
     agentContext: AgentContext,
-    context: TrustedIssuersForVerificationContext<Signer, AdditionalVerificationTypes>
+    context: TrustedIssuersForVerificationContext<Signer, AdditionalVerificationTypes>,
+    // False when the caller resolves an `undefined` result again with the `credential` verification type,
+    // so the callback gets that call before the agent config is used
+    { fallbackToConfig = true }: { fallbackToConfig?: boolean } = {}
   ): Promise<TrustedIssuersForVerificationResult<TrustedIssuerForSigner<Signer['method']>> | undefined> {
     // Call the user-registered callback
     const trustedIssuers = await agentContext.config.getTrustedIssuersForVerification?.(agentContext, context)
 
-    // If there's no result, we return undefined (generally means we allow anything, but in case of mdoc nothing)
-    if (!trustedIssuers) return undefined
+    if (!trustedIssuers) {
+      if (!fallbackToConfig) return undefined
+
+      const configuredIssuers = (agentContext.config.trustedIssuers ?? []).filter(
+        (trustedIssuer) => trustedIssuer.method === context.signer.method
+      )
+
+      return configuredIssuers.length > 0
+        ? { trustedIssuers: configuredIssuers as TrustedIssuerForSigner<Signer['method']>[] }
+        : undefined
+    }
 
     for (const trustedIssuer of trustedIssuers.trustedIssuers) {
       // In the future we could allow a signer method to map to multiple trusted issuer methods
@@ -57,20 +74,20 @@ export class TrustedIssuerContext {
     context: TrustedIssuersForVerificationContext<Signer, AdditionalVerificationTypes>,
     // The trusted issuers to verify the signer against. If not provided they will be dynamically fetched.
     _trustedIssuers?: TrustedIssuer[]
-  ): Promise<{ trustedIssuer: TrustedIssuerForSigner<Signer['method']> | undefined }> {
+  ): Promise<{ trustedIssuer: TrustedIssuerForSigner<Signer['method']> }> {
     const signer = context.signer
     const trustedIssuers =
       _trustedIssuers ??
       (await TrustedIssuerContext.getTrustedIssuersForVerification(agentContext, context))?.trustedIssuers
 
-    if (signer.method === 'x509') {
-      // For X509 we do not allow verification to continue if there's no trusted issuers returned.
-      if (!trustedIssuers) {
-        throw new CredoError(
-          'No trusted certificates configured for X509 certificate chain validation. Signer cannot be verified.'
-        )
-      }
+    // Nothing is trusted by default, so verification can't continue if there's no trusted issuers returned.
+    if (!trustedIssuers) {
+      throw new CredoError(
+        `No trusted issuers configured for signer method '${signer.method}'. Signer cannot be verified.`
+      )
+    }
 
+    if (signer.method === 'x509') {
       const x509Issuers = trustedIssuers.filter((t) => t.method === 'x509')
       // Parsed once, for both the validation and finding the matched trusted issuer
       const issuanceCertificates = x509Issuers.map((t) =>
@@ -92,11 +109,7 @@ export class TrustedIssuerContext {
     }
 
     if (signer.method === 'did') {
-      // For DIDs we do allow verification to continue if there's no trusted issuers returned. To mimic original behavior.
-      // This can easily be disabled by returning an empty array
-      if (!trustedIssuers) return { trustedIssuer: undefined }
-
-      const didIssuers = trustedIssuers?.filter((t) => t.method === 'did') as TrustedIssuerDid[]
+      const didIssuers = trustedIssuers.filter((t) => t.method === 'did') as TrustedIssuerDid[]
       const signerDid = parseDid(signer.didUrl)
 
       const trustedIssuer = didIssuers.find((t) => {
@@ -106,6 +119,18 @@ export class TrustedIssuerContext {
 
       if (!trustedIssuer) {
         throw new CredoError(`Signer did ${signerDid.did} is not trusted. Unable to verify signature.`)
+      }
+
+      return { trustedIssuer: trustedIssuer as TrustedIssuerForSigner<Signer['method']> }
+    }
+
+    if (signer.method === 'jwk') {
+      const trustedIssuer = trustedIssuers.find(
+        (t) => t.method === 'jwk' && PublicJwk.fromUnknown(t.issuance).equals(signer.publicJwk)
+      )
+
+      if (!trustedIssuer) {
+        throw new CredoError('Signer jwk is not trusted. Unable to verify signature.')
       }
 
       return { trustedIssuer: trustedIssuer as TrustedIssuerForSigner<Signer['method']> }

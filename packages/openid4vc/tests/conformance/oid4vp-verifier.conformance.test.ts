@@ -24,6 +24,7 @@ import express, { type Express } from 'express'
 import { Agent as UndiciAgent } from 'undici'
 import { afterAll, beforeAll, describe, expect, test } from 'vitest'
 import { InMemoryWalletModule } from '../../../../tests/InMemoryWalletModule'
+import { addTrustedCertificates } from '../../../core/tests'
 import { OpenId4VcModule, type OpenId4VcVerifierModuleConfigOptions, type OpenId4VcVerifierRecord } from '../../src'
 import type { AgentType } from '../utils'
 import { createAgentFromModules } from '../utils'
@@ -265,7 +266,7 @@ describe('OIDF - oid4vp-1final-verifier-haip-test-plan', () => {
         subjectAlternativeName: { name: [{ type: 'dns', value: PUBLIC_HOSTNAME }] },
       },
     })
-    verifier.agent.x509.config.addTrustedCertificate(caCertificate)
+    addTrustedCertificates(verifier.agent.config, caCertificate)
 
     // The conformance suite signs the presented mdoc with its own built-in mDL
     // document signer (a self-signed `certification.openid.net` cert that rotates
@@ -275,14 +276,16 @@ describe('OIDF - oid4vp-1final-verifier-haip-test-plan', () => {
     // suite is the legitimate issuer in this conformance context, and this avoids
     // pinning an expiring OIDF cert. All other verifications fall back to the
     // globally-trusted certs (our CA) by returning `undefined`.
-    verifier.agent.x509.config.setTrustedCertificatesForVerification(
-      (_agentContext, { verification, certificateChain }) => {
-        if (verification.type === 'credential' && verification.credential instanceof Mdoc) {
-          return certificateChain.map((certificate) => certificate.toString('pem'))
+    verifier.agent.config.setTrustedIssuersForVerification(async (_agentContext, { verification, signer }) => {
+      if (signer.method === 'x509' && 'credential' in verification && verification.credential instanceof Mdoc) {
+        return {
+          trustedIssuers: [
+            { method: 'x509', issuance: signer.certificateChain.map((certificate) => certificate.toString('pem')) },
+          ],
         }
-        return undefined
       }
-    )
+      return undefined
+    })
 
     // Serve the verifier over real HTTPS. The suite reaches this on the host via
     // host.testcontainers.internal:9382.

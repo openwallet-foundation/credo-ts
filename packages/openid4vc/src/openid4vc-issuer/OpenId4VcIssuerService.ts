@@ -1852,6 +1852,7 @@ export class OpenId4VcIssuerService {
         method: 'jwk',
         jwk: key,
       },
+      allowedJwsSignerMethods: ['jwk'],
     })
 
     if (!verification.isValid) {
@@ -1919,6 +1920,7 @@ export class OpenId4VcIssuerService {
         method: 'jwk',
         jwk: key,
       },
+      allowedJwsSignerMethods: ['jwk'],
     })
 
     if (!verification.isValid) {
@@ -2106,6 +2108,7 @@ export class OpenId4VcIssuerService {
         method: 'jwk',
         jwk: key,
       },
+      allowedJwsSignerMethods: ['jwk'],
     })
 
     if (!verification.isValid) {
