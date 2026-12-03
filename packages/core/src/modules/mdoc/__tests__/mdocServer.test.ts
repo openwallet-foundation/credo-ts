@@ -197,6 +197,23 @@ describe('mdoc service test', () => {
     expect(isValid).toBeTruthy()
   })
 
+  test('applies the configured validitySkewSeconds when verifying the mdoc validity', async () => {
+    const mdoc = await Mdoc.sign(agentContext, {
+      docType: 'org.iso.18013.5.1.mDL',
+      holderKey: PublicJwk.fromPublicJwk(holderKey.publicJwk),
+      namespaces: { hello: { world: 'world' } },
+      issuerCertificate: certificate,
+      validityInfo: { validFrom: new Date(Date.now() + 60_000), validUntil: nextDay },
+    })
+    const verifyOptions = { trustedCertificates: [{ issuance: [certificate.toString('base64')] }] }
+
+    expect((await mdoc.verify(agentContext, verifyOptions)).isValid).toBe(false)
+
+    const skew = vi.spyOn(agentContext.config, 'validitySkewSeconds', 'get').mockReturnValue(120)
+    expect((await mdoc.verify(agentContext, verifyOptions)).isValid).toBe(true)
+    skew.mockRestore()
+  })
+
   test('can create and verify mdoc with status', async () => {
     const statusListUri = 'https://example.org/token-status-list/8'
     const { statusList } = await tokenStatusList.createTokenStatusList({

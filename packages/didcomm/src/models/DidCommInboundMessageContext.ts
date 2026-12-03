@@ -4,6 +4,7 @@ import type { DidCommMessage } from '../DidCommMessage'
 import type { DidCommMessageHandler } from '../handlers'
 import type { DidCommConnectionRecord } from '../modules/connections/repository'
 import type { DidCommEncryptedMessage } from '../types'
+import type { DidCommVersion } from '../util/didcommVersion'
 import type { DidCommV2KeyAgreementJwk } from '../v2/types'
 import type { DidCommOutboundMessageContext } from './DidCommOutboundMessageContext'
 
@@ -23,6 +24,8 @@ export interface MessageContextParams {
   agentContext: AgentContext
   receivedAt?: Date
   encryptedMessage?: DidCommEncryptedMessage
+  /** The DIDComm version of the envelope the message arrived in. Not set for a message that had no envelope. */
+  didcommVersion?: DidCommVersion
   /** The message carries the termination of its connection, as a DIDComm v2 rotation to nothing does. */
   terminatesConnection?: boolean
 }
@@ -50,6 +53,8 @@ export class DidCommInboundMessageContext<T extends DidCommMessage = DidCommMess
   public messageHandler?: DidCommMessageHandler
   public responseMessage?: DidCommOutboundMessageContext
   public encryptedMessage?: DidCommEncryptedMessage
+  /** The DIDComm version of the envelope the message arrived in. Not set for a message that had no envelope. */
+  public readonly didcommVersion?: DidCommVersion
   /** The message carries the termination of its connection, as a DIDComm v2 rotation to nothing does. */
   public readonly terminatesConnection: boolean
 
@@ -66,6 +71,7 @@ export class DidCommInboundMessageContext<T extends DidCommMessage = DidCommMess
     this.agentContext = context.agentContext
     this.receivedAt = context.receivedAt ?? new Date()
     this.encryptedMessage = context.encryptedMessage
+    this.didcommVersion = context.didcommVersion
     this.terminatesConnection = context.terminatesConnection ?? false
   }
 

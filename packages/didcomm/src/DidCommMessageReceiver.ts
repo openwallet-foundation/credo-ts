@@ -43,6 +43,7 @@ import {
 import { DidCommConnectionRecord, type DidCommConnectionRecordProps } from './modules/connections/repository'
 import { DidCommConnectionMetadataKeys } from './modules/connections/repository/DidCommConnectionMetadataTypes'
 import { DidCommDidRotateV2Service } from './modules/connections/services/DidCommDidRotateV2Service'
+import { updateDidPeer4ShortFormState } from './modules/connections/services/didPeer4ShortForm'
 import { DidCommOutOfBandService } from './modules/oob/DidCommOutOfBandService'
 import { DidCommOutOfBandRole, DidCommOutOfBandState } from './modules/oob/domain'
 import { DidCommRoutingService, type RemoveRoutingOptions } from './modules/routing/services/DidCommRoutingService'
@@ -59,6 +60,10 @@ const firstMessageConnectionId = (ourDid: string, theirDid: string): string =>
     [ourDid, theirDid].map((did) => getDidPeer4ShortFormForEquivalence(did) ?? did).join(' '),
     FIRST_MESSAGE_CONNECTION_ID_NAMESPACE
   )
+
+// The `to` header comes from the sender, so the entries that are not a string are dropped
+const getRecipientDids = (plaintextMessage: DidCommPlaintextMessage): string[] =>
+  Array.isArray(plaintextMessage.to) ? plaintextMessage.to.filter((did): did is string => typeof did === 'string') : []
 
 @injectable()
 export class DidCommMessageReceiver {
@@ -179,10 +184,34 @@ export class DidCommMessageReceiver {
         )
       }
     } else {
-      const to = Array.isArray(plaintextMessage.to) ? (plaintextMessage.to as string[]) : undefined
+      const to = getRecipientDids(plaintextMessage)
       const found = await this.findConnectionByDids(agentContext, signerDid, to)
+
+      // DIDComm v2.1 DID Rotation: messages sent before a rotation that arrive after it MUST be ignored
+      if (found && this.isSupersededTheirDid(found, signerDid)) {
+        this.logger.debug('Ignoring v2 signed message from a superseded peer DID', {
+          connectionId: found.id,
+          senderDid: signerDid,
+        })
+        return
+      }
+
+      // Nothing but `to` ties a signature to a recipient, so a message signed for someone else gets no connection:
+      // https://identity.foundation/didcomm-messaging/spec/v2.1/#didcomm-signed-messages
+      const isSignedForUs = [found?.did, ...(found?.previousDids ?? [])].some(
+        (ourDid) => ourDid !== undefined && to.some((did) => areEquivalentDidPeer4Forms(did, ourDid))
+      )
+      const signerIsPeer = found?.theirDid !== undefined && areEquivalentDidPeer4Forms(found.theirDid, signerDid)
       // As for encrypted messages, only a ready connection reaches the handlers
-      connection = found?.isReady ? found : undefined
+      connection = found?.isReady && signerIsPeer && isSignedForUs ? found : undefined
+      if (found && !connection) {
+        this.logger.debug('Processing v2 signed message without its connection', {
+          connectionId: found.id,
+          senderDid: signerDid,
+          signerIsPeer,
+          isSignedForUs,
+        })
+      }
     }
 
     const message = await this.transformAndValidate(agentContext, plaintextMessage, connection)
@@ -191,6 +220,7 @@ export class DidCommMessageReceiver {
       senderDid: signerDid,
       agentContext,
       receivedAt,
+      didcommVersion: 'v2',
     })
     await this.dispatcher.dispatch(messageContext)
   }
@@ -254,8 +284,8 @@ export class DidCommMessageReceiver {
         }
       }
 
-      const inboundTo = Array.isArray(plaintextMessage.to) ? (plaintextMessage.to as string[]) : undefined
-      if (inboundTo?.length) {
+      const inboundTo = getRecipientDids(plaintextMessage)
+      if (inboundTo.length) {
         await didRotateV2Service.clearPendingRotationIfAcknowledged(agentContext, connection, inboundTo)
       }
     }
@@ -275,6 +305,15 @@ export class DidCommMessageReceiver {
         connectionId: connection.id,
         senderDid: authenticatedSenderDid,
       })
+    }
+
+    // After each side has acknowledged the did:peer:4 of the other, the messages name the DIDs by their short form
+    if (
+      authenticatedSenderDid &&
+      peerConnection?.isReady &&
+      (await updateDidPeer4ShortFormState(agentContext, peerConnection, decryptedMessage.wireTo))
+    ) {
+      await this.connectionService.update(agentContext, peerConnection)
     }
 
     const message = await this.transformAndValidate(agentContext, plaintextMessage, peerConnection)
@@ -303,6 +342,7 @@ export class DidCommMessageReceiver {
       agentContext,
       receivedAt,
       encryptedMessage,
+      didcommVersion: envelope.version,
     })
 
     // We want to save a session if there is a chance of returning outbound message via inbound transport.
@@ -403,7 +443,7 @@ export class DidCommMessageReceiver {
 
     // DIDComm v2: an anoncrypt `from` is unauthenticated, so only the authcrypt sender selects a connection.
     const from = authenticatedSenderDid
-    const to = Array.isArray(plaintextMessage.to) ? plaintextMessage.to : undefined
+    const to = getRecipientDids(plaintextMessage)
     const fromPriorJws = plaintextMessage.from_prior as string | undefined
 
     if (from !== undefined) {

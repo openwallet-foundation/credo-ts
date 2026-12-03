@@ -240,6 +240,7 @@ export class Mdoc {
             disableCertificateChainValidation: false,
             disableStatusValidation: false,
             now: options?.now,
+            skewSeconds: agentContext.config.validitySkewSeconds,
           },
           mdocContext
         )

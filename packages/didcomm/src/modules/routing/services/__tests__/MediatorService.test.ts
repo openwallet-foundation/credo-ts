@@ -645,7 +645,7 @@ describe('MediatorService - v2 (Coordinate Mediation 2.0)', () => {
       const recordInCallback = routingRecord(ed25519RoutingKey)
       const storedRecord = routingRecord(ed25519RoutingKey, x25519RoutingKey)
       mockFunction(mediatorRoutingRepository.updateByIdWithLock).mockImplementationOnce(
-        async (_agentContext, _id, callback) => callback(recordInCallback)
+        async (_agentContext, _id, callback) => (await callback(recordInCallback)) || undefined
       )
       mockFunction(mediatorRoutingRepository.getById).mockResolvedValueOnce(storedRecord)
 
@@ -661,7 +661,7 @@ describe('MediatorService - v2 (Coordinate Mediation 2.0)', () => {
       const warn = vi.spyOn(agentConfig.logger, 'warn')
       const recordInCallback = routingRecord(ed25519RoutingKey)
       mockFunction(mediatorRoutingRepository.updateByIdWithLock).mockImplementationOnce(
-        async (_agentContext, _id, callback) => callback(recordInCallback)
+        async (_agentContext, _id, callback) => (await callback(recordInCallback)) || undefined
       )
       mockFunction(mediatorRoutingRepository.getById).mockImplementationOnce(async () => {
         const storedRecord = recordInCallback.clone()

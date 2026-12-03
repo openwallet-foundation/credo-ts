@@ -1,6 +1,7 @@
 import type { AgentContext } from '../../../agent'
 import { CacheModuleConfig } from '../../cache'
 import { X509Error } from '../X509Error'
+import type { X509RevocationCheckOptionsWithDefaults } from '../X509ValidationOptions'
 import { isX509CrlSummary, type X509CrlSummary } from './crlSummary'
 
 export interface CrlFetchOptions {
@@ -90,4 +91,53 @@ export async function setCachedCrlSummary(
   await cache
     .set(agentContext, crlSummaryCacheKey(url), summary, expiresInSeconds, { scope: 'global' })
     .catch(() => null)
+}
+
+type CrlDownloadLimits = Pick<X509RevocationCheckOptionsWithDefaults, 'timeoutMs' | 'maxCrlSizeBytes'>
+
+// Keyed by the download limits too, so failures with a short timeout or size limit don't make the
+// url unavailable for checks that allow more
+function crlDownloadFailuresCacheKey(url: string, { timeoutMs, maxCrlSizeBytes }: CrlDownloadLimits): string {
+  return `x509:crl-download-failures:v1:${url}|${timeoutMs}|${maxCrlSizeBytes}`
+}
+
+export interface X509CrlDownloadFailures {
+  /** The error of the last failed download */
+  error: string
+  count: number
+  /** Time of the last failed download, in milliseconds since the epoch */
+  failedAt: number
+}
+
+/**
+ * Return the failed downloads of the CRL at a URL with these limits since its last successful
+ * download, or `null` when there are none.
+ */
+export async function getCachedCrlDownloadFailures(
+  agentContext: AgentContext,
+  url: string,
+  limits: CrlDownloadLimits
+): Promise<X509CrlDownloadFailures | null> {
+  const cache = agentContext.resolve(CacheModuleConfig).cache
+  return cache.get<X509CrlDownloadFailures>(agentContext, crlDownloadFailuresCacheKey(url, limits), {
+    scope: 'global',
+  })
+}
+
+/**
+ * Remember the failed downloads of the CRL at a URL with these limits for `expiresInSeconds`, or
+ * forget them when `failures` is `null`.
+ */
+export async function setCachedCrlDownloadFailures(
+  agentContext: AgentContext,
+  url: string,
+  limits: CrlDownloadLimits,
+  failures: X509CrlDownloadFailures | null,
+  expiresInSeconds: number
+): Promise<void> {
+  const cache = agentContext.resolve(CacheModuleConfig).cache
+  const key = crlDownloadFailuresCacheKey(url, limits)
+  if (!failures) return cache.remove(agentContext, key, { scope: 'global' })
+  if (expiresInSeconds <= 0) return
+  await cache.set(agentContext, key, failures, expiresInSeconds, { scope: 'global' })
 }
