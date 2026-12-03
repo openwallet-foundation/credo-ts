@@ -12,6 +12,7 @@ import {
   parseDid,
 } from './domain'
 import { getAlternativeDidsForPeerDid, isValidPeerDid } from './methods'
+import { isShortFormDidPeer4 } from './methods/peer/peerDidNumAlgo4'
 import { DidRecord, DidRepository } from './repository'
 import { DidRegistrarService, DidResolverService } from './services'
 import type {
@@ -129,17 +130,38 @@ export class DidsApi {
    *
    * By default, this method will throw an error if the did already exists in the wallet. You can override this behavior by setting
    * the `overwrite` option to `true`. This will update the did document in the record, and allows you to update the did over time.
+   *
+   * A short form did:peer:4 cannot be imported, as it can only be checked against its long form. Import the long form.
    */
   public async import({ did, didDocument, keys = [], overwrite }: ImportDidOptions) {
+    if (isShortFormDidPeer4(did)) {
+      throw new CredoError(
+        `Short form did:peer:4 ${did} cannot be imported, as it can only be checked against its long form. Import the long form instead.`
+      )
+    }
+
     if (didDocument && didDocument.id !== did) {
       throw new CredoError(`Did document id ${didDocument.id} does not match did ${did}`)
     }
 
     const existingDidRecord = await this.didRepository.findCreatedDid(this.agentContext, did)
+    // findCreatedDid also matches the alternativeDids tag (used for did:peer:4 short form), so overwriting would change the record of another did
+    if (existingDidRecord && existingDidRecord.did !== did) {
+      throw new CredoError(
+        `Did ${did} is another form of the created did ${existingDidRecord.did}. Import ${existingDidRecord.did} instead.`
+      )
+    }
     if (existingDidRecord && !overwrite) {
       throw new CredoError(
         `A created did ${did} already exists. If you want to override the existing did, set the 'overwrite' option to update the did.`
       )
+    }
+
+    // When the resolver of the method does not allow a stored document, the resolved document is the one the did has.
+    // A supplied document is only used when the did does not resolve without its record, like a did:peer numalgo 1.
+    if (!this.didResolverService.allowsLocalDidRecord(did)) {
+      const { didDocument: resolvedDidDocument } = await this.resolve(did)
+      if (resolvedDidDocument) didDocument = resolvedDidDocument
     }
 
     if (!didDocument) {
@@ -160,7 +182,9 @@ export class DidsApi {
       existingDidRecord.didDocument = didDocument
       existingDidRecord.keys = keys
       existingDidRecord.setTags({
-        alternativeDids: isValidPeerDid(didDocument.id) ? getAlternativeDidsForPeerDid(did) : undefined,
+        alternativeDids: isValidPeerDid(didDocument.id)
+          ? getAlternativeDidsForPeerDid(existingDidRecord.did)
+          : undefined,
       })
 
       await this.didRepository.update(this.agentContext, existingDidRecord)
@@ -185,17 +209,15 @@ export class DidsApi {
       throw new RecordNotFoundError(`Created did '${did}' not found`, { recordType: DidRecord.type })
     }
 
-    if (didRecord.didDocument) {
+    // A stored document is in the form of the record, and the resolver of the method decides whether it can be used
+    if (didRecord.didDocument && didRecord.did === did && this.didResolverService.allowsLocalDidRecord(didRecord.did)) {
       return {
         keys: didRecord.keys,
         didDocument: didRecord.didDocument,
       }
     }
 
-    // TODO: we should somehow store the did document on the record if the did method allows it
-    // E.g. for did:key we don't want to store it, but if we still have a did:indy record we do want to store it
-    // If the did document is not stored on the did record, we resolve it
-    const didDocument = await this.didResolverService.resolveDidDocument(this.agentContext, didRecord.did)
+    const didDocument = await this.didResolverService.resolveDidDocument(this.agentContext, did)
 
     return {
       keys: didRecord.keys,

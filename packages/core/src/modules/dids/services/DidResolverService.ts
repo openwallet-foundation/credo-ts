@@ -8,7 +8,7 @@ import { CacheModuleConfig } from '../../cache'
 import { DidsModuleConfig } from '../DidsModuleConfig'
 import { DidDocument } from '../domain'
 import type { DidResolver } from '../domain/DidResolver'
-import { parseDid } from '../domain/parse'
+import { parseDid, tryParseDid } from '../domain/parse'
 import { DidRepository } from '../repository'
 import type { DidResolutionOptions, DidResolutionResult, ParsedDid } from '../types'
 
@@ -198,6 +198,16 @@ export class DidResolverService {
 
   private findResolver(parsed: ParsedDid): DidResolver | null {
     return this.didsModuleConfig.resolvers.find((r) => r.supportedMethods.includes(parsed.method)) ?? null
+  }
+
+  /**
+   * Whether a did document stored on a created did record can be used instead of resolving the did. The resolver
+   * of the method decides, and for a method without a resolver the record is the only source.
+   */
+  public allowsLocalDidRecord(did: string): boolean {
+    const parsed = tryParseDid(did)
+    const resolver = parsed ? this.findResolver(parsed) : null
+    return !resolver || resolver.allowsLocalDidRecord === true
   }
 
   /**
