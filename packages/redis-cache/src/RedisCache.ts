@@ -10,7 +10,7 @@ export interface RedisCacheOptions extends RedisOptions {
 
   /**
    * How long a cache operation may take before the cache gives up on it. This keeps an
-   * unreachable Redis from holding up the agent: with its default options, ioredis takes about 10 seconds to
+   * unreachable Redis from holding up the agent: with its default options, ioredis takes at least 10 seconds to
    * give up on a command. Unlike ioredis' `commandTimeout`, it only applies to the cache's own operations, so a
    * shared client keeps its own settings.
    *
