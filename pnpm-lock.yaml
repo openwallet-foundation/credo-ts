@@ -917,7 +917,7 @@ importers:
         specifier: workspace:*
         version: link:../core
       ioredis:
-        specifier: ^5.10.1 || ^6.1.1
+        specifier: ^5.11.1 || ^6.1.1
         version: 6.1.1(supports-color@8.1.1)
     devDependencies:
       typescript:
