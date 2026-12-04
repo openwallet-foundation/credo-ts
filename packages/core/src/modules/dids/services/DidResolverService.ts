@@ -8,9 +8,21 @@ import { CacheModuleConfig } from '../../cache'
 import { DidsModuleConfig } from '../DidsModuleConfig'
 import { DidDocument } from '../domain'
 import type { DidResolver } from '../domain/DidResolver'
-import { parseDid, tryParseDid } from '../domain/parse'
+import { getDidUrlQueryParameterNames, parseDid, tryParseDid } from '../domain/parse'
 import { DidRepository } from '../repository'
-import type { DidResolutionOptions, DidResolutionResult, ParsedDid } from '../types'
+import type {
+  DidDereferenceVerificationMethodOptions,
+  DidDereferencingOptions,
+  DidDereferencingResult,
+  DidDocumentMetadata,
+  DidResolutionOptions,
+  DidResolutionResult,
+  ParsedDid,
+} from '../types'
+
+// DID Core defines these to select a version, build a service endpoint url or check integrity, which dereferencing does
+// not do yet
+const UNSUPPORTED_DID_URL_PARAMETERS = ['versionId', 'versionTime', 'service', 'relativeRef', 'hl']
 
 @injectable()
 export class DidResolverService {
@@ -71,7 +83,11 @@ export class DidResolverService {
     } = options
     const { cacheKey, cacheScope } = this.getCacheKeyAndScope(parsed)
 
-    if (resolver.allowsCaching && useCache) {
+    // A query can select another version of the document. The cache and local record only hold the current one, and
+    // which parameters a did method reads is not known here.
+    const hasQuery = parsed.query !== undefined
+
+    if (resolver.allowsCaching && useCache && !hasQuery) {
       const cache = agentContext.dependencyManager.resolve(CacheModuleConfig).cache
       const cachedDidDocument = await cache.get<DidResolutionResult & { didDocument: Record<string, unknown> }>(
         agentContext,
@@ -92,7 +108,7 @@ export class DidResolverService {
     }
 
     // TODO: we should store the document for future reference
-    if (resolver.allowsLocalDidRecord && useLocalCreatedDidRecord) {
+    if (resolver.allowsLocalDidRecord && useLocalCreatedDidRecord && !hasQuery) {
       // TODO: did should have tag whether a did document is present in the did record
       const [didRecord] = await this.didRepository.getCreatedDids(agentContext, {
         did: parsed.did,
@@ -126,7 +142,7 @@ export class DidResolverService {
       },
     }
 
-    if (resolutionResult.didDocument && resolver.allowsCaching && persistInCache) {
+    if (resolutionResult.didDocument && resolver.allowsCaching && persistInCache && !hasQuery) {
       const cache = agentContext.dependencyManager.resolve(CacheModuleConfig).cache
       await cache.set(
         agentContext,
@@ -148,16 +164,107 @@ export class DidResolverService {
    * Resolve a did document. This uses the default resolution options, and thus
    * will use caching if available.
    */
-  public async resolveDidDocument(agentContext: AgentContext, did: string) {
+  public async resolveDidDocument(agentContext: AgentContext, didUrl: string) {
     const {
       didDocument,
       didResolutionMetadata: { error, message },
-    } = await this.resolve(agentContext, did)
+    } = await this.resolve(agentContext, didUrl)
 
     if (!didDocument) {
-      throw new CredoError(`Unable to resolve did document for did '${did}': ${error} ${message}`)
+      throw new CredoError(`Unable to resolve did document for did '${didUrl}': ${error} ${message}`)
     }
     return didDocument
+  }
+
+  public async dereference(
+    agentContext: AgentContext,
+    didUrl: string,
+    options: DidDereferencingOptions = {}
+  ): Promise<DidDereferencingResult> {
+    const failed = (error: string, message?: string): DidDereferencingResult => ({
+      dereferencingMetadata: { error, message },
+      contentStream: null,
+      contentMetadata: {},
+    })
+
+    const resolved = await this.resolveForDereferencing(agentContext, didUrl, options.resolutionOptions)
+    if ('error' in resolved) return failed(resolved.error, resolved.message)
+    const { didDocument, didDocumentMetadata, did } = resolved
+
+    if (didUrl === did) {
+      return {
+        dereferencingMetadata: { contentType: 'application/did+ld+json' },
+        contentStream: didDocument,
+        contentMetadata: didDocumentMetadata,
+      }
+    }
+
+    let resource: ReturnType<DidDocument['findResourceById']>
+    try {
+      resource = didDocument.findResourceById(didUrl)
+    } catch (error) {
+      return failed('invalidDidDocument', error.message)
+    }
+    if (!resource) return failed('notFound', `Unable to locate resource with id '${didUrl}'`)
+
+    return { dereferencingMetadata: {}, contentStream: resource, contentMetadata: {} }
+  }
+
+  public async dereferenceVerificationMethod(
+    agentContext: AgentContext,
+    didUrl: string,
+    { allowedPurposes, resolutionOptions }: DidDereferenceVerificationMethodOptions = {}
+  ) {
+    const resolved = await this.resolveForDereferencing(agentContext, didUrl, resolutionOptions)
+    // The same message as resolveDidDocument, which migrated callers used before
+    if ('error' in resolved) {
+      throw new CredoError(`Unable to resolve did document for did '${didUrl}': ${resolved.error} ${resolved.message}`)
+    }
+
+    const { didDocument } = resolved
+    return { verificationMethod: didDocument.dereferenceKey(didUrl, allowedPurposes), didDocument }
+  }
+
+  /**
+   * Resolves a did url once for dereferencing, after checking it has no parameter that dereferencing does not support.
+   */
+  private async resolveForDereferencing(
+    agentContext: AgentContext,
+    didUrl: string,
+    resolutionOptions?: DidResolutionOptions
+  ): Promise<
+    | { didDocument: DidDocument; didDocumentMetadata: DidDocumentMetadata; did: string }
+    | { error: string; message?: string }
+  > {
+    const parsed = tryParseDid(didUrl)
+    if (!parsed) return { error: 'invalidDidUrl', message: `Invalid did url '${didUrl}'` }
+    const { did, query } = parsed
+
+    let parameterNames: string[]
+    try {
+      parameterNames = query === undefined ? [] : getDidUrlQueryParameterNames(query)
+    } catch {
+      return { error: 'invalidDidUrl', message: `Invalid percent-encoding in the query of did url '${didUrl}'` }
+    }
+
+    const unsupportedParameter = parameterNames.find((name) => UNSUPPORTED_DID_URL_PARAMETERS.includes(name))
+    if (unsupportedParameter) {
+      return {
+        error: 'featureNotSupported',
+        message: `The did url parameter '${unsupportedParameter}' is not supported`,
+      }
+    }
+
+    const { didDocument, didDocumentMetadata, didResolutionMetadata } = await this.resolve(
+      agentContext,
+      didUrl,
+      resolutionOptions
+    )
+    if (!didDocument) {
+      return { error: didResolutionMetadata.error ?? 'notFound', message: didResolutionMetadata.message }
+    }
+
+    return { didDocument, didDocumentMetadata, did }
   }
 
   public async invalidateCacheForDid(agentContext: AgentContext, did: string) {
