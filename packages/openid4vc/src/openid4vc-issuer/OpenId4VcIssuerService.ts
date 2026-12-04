@@ -82,7 +82,7 @@ import {
   decodeJwtIssuer,
   encodeJwtIssuer,
   getJwkSignerKey,
-  getPublicJwkFromDid,
+  getPublicJwkFromDidUrl,
   getPublishedJwk,
   getThumbprintKid,
   supportedResponseEncryptionContentAlgorithms,
@@ -2725,7 +2725,7 @@ export class OpenId4VcIssuerService {
     options: OpenId4VciSignW3cCredentials['credentials'][number]
   ) {
     if (format === ClaimFormat.JwtVc) {
-      const publicJwk = await getPublicJwkFromDid(agentContext, options.verificationMethod)
+      const publicJwk = await getPublicJwkFromDidUrl(agentContext, options.verificationMethod)
       return await this.w3cCredentialService.signCredential(agentContext, {
         format: ClaimFormat.JwtVc,
         credential: options.credential,

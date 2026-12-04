@@ -1,3 +1,4 @@
+import { mockDereferenceVerificationMethod } from '../../../../tests/helpers'
 import { DidDocument, getJsonWebKey2020, VerificationMethod } from '../../dids'
 import { didDocumentToNumAlgo4Did, didToNumAlgo4DidDocument } from '../../dids/methods/peer/peerDidNumAlgo4'
 import { KnownJwaSignatureAlgorithms, PublicJwk } from '../../kms'
@@ -20,14 +21,17 @@ function createVerificationMethod(did: string, controller = did) {
 }
 
 function createAgentContext(...didDocuments: DidDocument[]) {
+  const resolveDidDocument = async (didUrl: string) => {
+    const didDocument = didDocuments.find(({ id }) => id === didUrl.split('#')[0])
+    if (!didDocument) throw new Error(`Unable to resolve did document for did '${didUrl}'`)
+    return didDocument
+  }
+
   return {
     dependencyManager: {
       resolve: () => ({
-        resolveDidDocument: async (didUrl: string) => {
-          const didDocument = didDocuments.find(({ id }) => id === didUrl.split('#')[0])
-          if (!didDocument) throw new Error(`Unable to resolve did document for did '${didUrl}'`)
-          return didDocument
-        },
+        resolveDidDocument,
+        dereferenceVerificationMethod: mockDereferenceVerificationMethod(resolveDidDocument),
       }),
     },
   } as never

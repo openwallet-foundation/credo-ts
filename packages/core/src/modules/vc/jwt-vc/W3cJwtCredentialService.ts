@@ -5,10 +5,9 @@ import { JwsService } from '../../../crypto/JwsService'
 import { CredoError } from '../../../error'
 import { injectable } from '../../../plugins'
 import { asArray, isDid, MessageValidator } from '../../../utils'
-import type { DidPurpose } from '../../dids'
-import { DidsApi, getDidDocumentKeyForVerificationMethod, parseDid } from '../../dids'
+import { DidsApi } from '../../dids'
 import { getPublicJwkFromVerificationMethod } from '../../dids/domain/key-type/keyDidMapping'
-import { type KnownJwaSignatureAlgorithm, PublicJwk } from '../../kms'
+import type { KnownJwaSignatureAlgorithm } from '../../kms'
 import { W3cJsonLdVerifiableCredential } from '../linked-data-proofs/models/W3cJsonLdVerifiableCredential'
 import type { W3cVerifyCredentialResult, W3cVerifyPresentationResult } from '../models'
 import { resolveJwtSigner, validateSignerIsExpectedParty } from '../resolveSigner'
@@ -54,9 +53,9 @@ export class W3cJwtCredentialService {
       throw new CredoError('Only did identifiers are supported as verification method')
     }
 
-    const publicJwk = await this.resolveVerificationMethod(agentContext, options.verificationMethod, [
-      'assertionMethod',
-    ])
+    const { publicJwk } = await agentContext
+      .resolve(DidsApi)
+      .resolveVerificationMethodFromCreatedDidRecord(options.verificationMethod, ['assertionMethod'])
 
     const jwt = await this.jwsService.createJwsCompact(agentContext, {
       payload: jwtPayload,
@@ -225,7 +224,9 @@ export class W3cJwtCredentialService {
     jwtPayload.additionalClaims.nonce = options.challenge
     jwtPayload.aud = options.domain
 
-    const publicJwk = await this.resolveVerificationMethod(agentContext, options.verificationMethod, ['authentication'])
+    const { publicJwk } = await agentContext
+      .resolve(DidsApi)
+      .resolveVerificationMethodFromCreatedDidRecord(options.verificationMethod, ['authentication'])
 
     const jwt = await this.jwsService.createJwsCompact(agentContext, {
       payload: jwtPayload,
@@ -393,24 +394,5 @@ export class W3cJwtCredentialService {
       validationResults.error = error
       return validationResults
     }
-  }
-
-  private async resolveVerificationMethod(
-    agentContext: AgentContext,
-    verificationMethod: string,
-    allowsPurposes?: DidPurpose[]
-  ): Promise<PublicJwk> {
-    const dids = agentContext.resolve(DidsApi)
-
-    const parsedDid = parseDid(verificationMethod)
-    const { didDocument, keys } = await dids.resolveCreatedDidDocumentWithKeys(parsedDid.did)
-    const verificationMethodObject = didDocument.dereferenceKey(verificationMethod, allowsPurposes)
-    const publicJwk = getPublicJwkFromVerificationMethod(verificationMethodObject)
-
-    const key = getDidDocumentKeyForVerificationMethod(verificationMethodObject, keys)
-    publicJwk.keyId = key?.kmsKeyId ?? publicJwk.legacyKeyId
-    publicJwk.kmsBackend = key?.kmsBackend
-
-    return publicJwk
   }
 }

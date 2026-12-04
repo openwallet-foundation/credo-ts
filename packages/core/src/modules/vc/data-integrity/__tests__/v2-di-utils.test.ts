@@ -1,3 +1,4 @@
+import { mockDereferenceVerificationMethod } from '../../../../../tests/helpers'
 import { resolveDataIntegritySigner } from '../v2-di-utils'
 
 const signerDid = 'did:key:z6MkhaXgBZDvotDkL5257faWxcERCqyLmqwK8PrMUA34yPv1'
@@ -25,7 +26,9 @@ describe('v2-di-utils', () => {
 
   const agentContext = {
     dependencyManager: {
-      resolve: vi.fn().mockReturnValue({ resolveDidDocument }),
+      resolve: vi.fn().mockReturnValue({
+        dereferenceVerificationMethod: mockDereferenceVerificationMethod(resolveDidDocument),
+      }),
     },
   } as never
 

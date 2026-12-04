@@ -52,7 +52,16 @@ import { anoncredsBundle } from '../../drizzle-storage/src/anoncreds/bundle'
 import type { AnyDrizzleDatabase } from '../../drizzle-storage/src/DrizzleStorageModuleConfig'
 import { didcommBundle } from '../../drizzle-storage/src/didcomm/bundle'
 import { agentDependencies, NodeInMemoryKeyManagementStorage, NodeKeyManagementService } from '../../node/src'
-import type { Agent, AgentDependencies, BaseEvent, InitConfig, InjectionToken, KeyDidCreateOptions } from '../src'
+import type {
+  Agent,
+  AgentDependencies,
+  BaseEvent,
+  DidDereferenceVerificationMethodOptions,
+  DidDocument,
+  InitConfig,
+  InjectionToken,
+  KeyDidCreateOptions,
+} from '../src'
 import { AgentConfig, AgentContext, DependencyManager, DidsApi, Kms, TypedArrayEncoder, X509Api } from '../src'
 import type { AgentModulesInput, EmptyModuleMap } from '../src/agent/AgentModules'
 import { DidKey } from '../src/modules/dids/methods/key'
@@ -835,6 +844,17 @@ export function mockFunction<T extends (...args: any[]) => any>(fn: T): MockedFu
  */
 export function mockProperty<T extends {}, K extends keyof T>(object: T, property: K, value: T[K]) {
   Object.defineProperty(object, property, { get: () => value })
+}
+
+/**
+ * Mocks `dereferenceVerificationMethod` with a mocked `resolveDidDocument`, so tests can still check how the document
+ * was resolved and looked up.
+ */
+export function mockDereferenceVerificationMethod(resolveDidDocument: (didUrl: string) => Promise<unknown>) {
+  return vi.fn(async (didUrl: string, { allowedPurposes }: DidDereferenceVerificationMethodOptions = {}) => {
+    const didDocument = (await resolveDidDocument(didUrl)) as DidDocument
+    return { verificationMethod: didDocument.dereferenceKey(didUrl, allowedPurposes), didDocument }
+  })
 }
 
 export async function retryUntilResult<T, M extends () => Promise<T | null>>(

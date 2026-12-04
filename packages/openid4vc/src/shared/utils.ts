@@ -110,14 +110,14 @@ export function getCredentialRequestEncryption(
   return credentialRequestEncryption
 }
 
-export async function getPublicJwkFromDid(
+export async function getPublicJwkFromDidUrl(
   agentContext: AgentContext,
   didUrl: string,
   allowedPurposes: DidPurpose[] = ['authentication']
 ): Promise<Kms.PublicJwk> {
-  const didsApi = agentContext.dependencyManager.resolve(DidsApi)
-  const didDocument = await didsApi.resolveDidDocument(didUrl)
-  const verificationMethod = didDocument.dereferenceKey(didUrl, allowedPurposes)
+  const { verificationMethod } = await agentContext.dependencyManager
+    .resolve(DidsApi)
+    .dereferenceVerificationMethod(didUrl, { allowedPurposes })
 
   return getPublicJwkFromVerificationMethod(verificationMethod)
 }

@@ -1,4 +1,4 @@
-import { getAgentConfig, getAgentContext } from '../../../../tests/helpers'
+import { getAgentConfig, getAgentContext, mockDereferenceVerificationMethod } from '../../../../tests/helpers'
 import type { AgentContext } from '../../../agent/context'
 import { TypedArrayEncoder } from '../../../utils'
 import { MultiBaseEncoder } from '../../../utils/MultiBaseEncoder'
@@ -69,6 +69,7 @@ describe('W3cDataIntegrityProofService', () => {
           DidsApi,
           {
             resolveDidDocument: mockResolveDidDocument,
+            dereferenceVerificationMethod: mockDereferenceVerificationMethod(mockResolveDidDocument),
           },
         ],
         [

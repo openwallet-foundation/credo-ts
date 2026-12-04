@@ -97,23 +97,27 @@ export class DidCommV2KeyResolver {
    * Resolve the sender key and the sender DID from skid (DID URL).
    *
    * A peer may name its did:peer:4 in the short form after it sent the long form. The short form resolves
-   * from the stored long form, which its document names in `alsoKnownAs`.
+   * from the stored long form, which its document names in `alsoKnownAs`. A skid without a fragment must be a bare DID,
+   * as a query could select another version of its document.
    */
   public async resolveSender(agentContext: AgentContext, skid: string): Promise<ResolvedSender | null> {
     if (!skid.startsWith('did:')) return null
 
     try {
-      const didOnly = skid.includes('#') ? skid.split('#')[0] : skid
-      const { didDocument, did: senderDid } = await this.resolveDidDocument(agentContext, didOnly)
-
+      let didDocument: DidDocument
       let senderJwk: Kms.PublicJwk | undefined
       let vmId: string | undefined
 
       if (skid.includes('#')) {
-        const vm = didDocument.dereferenceKey(skid, ['keyAgreement'])
-        senderJwk = getPublicJwkFromVerificationMethod(vm)
-        vmId = typeof vm === 'object' && vm !== null && 'id' in vm ? (vm as { id: string }).id : undefined
+        const dereferenced = await this.didResolverService.dereferenceVerificationMethod(agentContext, skid, {
+          allowedPurposes: ['keyAgreement'],
+        })
+        didDocument = dereferenced.didDocument
+        senderJwk = getPublicJwkFromVerificationMethod(dereferenced.verificationMethod)
+        vmId = dereferenced.verificationMethod.id
       } else {
+        if (parseDid(skid).did !== skid) return null
+        didDocument = await this.didResolverService.resolveDidDocument(agentContext, skid)
         const kaVms = didDocument.keyAgreement
         if (kaVms?.length === 1) {
           const ka = typeof kaVms[0] === 'string' ? didDocument.dereferenceKey(kaVms[0], ['keyAgreement']) : kaVms[0]
@@ -124,6 +128,9 @@ export class DidCommV2KeyResolver {
 
       if (!senderJwk) return null
 
+      // The rest of the agent names a did:peer:4 by its long form, also when the skid has the short form, and any
+      // other did by the id of its document, as the skid can also have a query
+      const senderDid = getLongFormDidPeer4(didDocument) ?? didDocument.id
       if (vmId) senderJwk.keyId = toAbsoluteDidUrl(senderDid, vmId)
       return { publicJwk: senderJwk, did: senderDid }
     } catch {
@@ -202,7 +209,11 @@ export class DidCommV2KeyResolver {
       const kidPublicJwk = kid.startsWith('did:key:')
         ? DidKey.fromDid(kid).publicJwk
         : getPublicJwkFromVerificationMethod(
-            (await this.didResolverService.resolveDidDocument(agentContext, kid)).dereferenceKey(kid, ['keyAgreement'])
+            (
+              await this.didResolverService.dereferenceVerificationMethod(agentContext, kid, {
+                allowedPurposes: ['keyAgreement'],
+              })
+            ).verificationMethod
           )
       const mediatorRoutingRepository = agentContext.dependencyManager.resolve(DidCommMediatorRoutingRepository)
 

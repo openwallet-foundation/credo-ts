@@ -1,3 +1,4 @@
+import { mockDereferenceVerificationMethod } from '../../../../tests/helpers'
 import { CredoError } from '../../../error'
 import { DidKey } from '../../dids'
 import {
@@ -110,7 +111,7 @@ describe('W3cV2CredentialService routing', () => {
       agentContext: {
         dependencyManager: {
           resolve: vi.fn().mockReturnValue({
-            resolveDidDocument: vi.fn().mockResolvedValue(didDocument),
+            dereferenceVerificationMethod: mockDereferenceVerificationMethod(async () => didDocument),
           }),
         },
       },
@@ -976,6 +977,7 @@ describe('W3cV2CredentialService routing', () => {
       dependencyManager: {
         resolve: vi.fn().mockReturnValue({
           resolveDidDocument: vi.fn().mockRejectedValue(resolutionError),
+          dereferenceVerificationMethod: vi.fn().mockRejectedValue(resolutionError),
         }),
       },
     }
@@ -1005,6 +1007,7 @@ describe('W3cV2CredentialService routing', () => {
       dependencyManager: {
         resolve: vi.fn().mockReturnValue({
           resolveDidDocument: vi.fn().mockRejectedValue(resolutionError),
+          dereferenceVerificationMethod: vi.fn().mockRejectedValue(resolutionError),
         }),
       },
     }
@@ -1032,6 +1035,7 @@ describe('W3cV2CredentialService routing', () => {
       dependencyManager: {
         resolve: vi.fn().mockReturnValue({
           resolveDidDocument: vi.fn().mockRejectedValue(resolutionError),
+          dereferenceVerificationMethod: vi.fn().mockRejectedValue(resolutionError),
         }),
       },
     }
