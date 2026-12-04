@@ -121,7 +121,7 @@ describe('RedisCache', () => {
   })
 
   it('should give up on an operation after the operation timeout', async () => {
-    // With its default retries, ioredis waits about 10 seconds before it gives up on an unreachable Redis.
+    // With its default retries, ioredis waits at least 10 seconds before it gives up on an unreachable Redis.
     const unreachableCache = new RedisCache({ port: 1, operationTimeoutMs: 100 })
     const start = Date.now()
 
