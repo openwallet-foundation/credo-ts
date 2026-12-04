@@ -207,6 +207,34 @@ describe('W3cV2JwtCredentialService', () => {
       expect(vcJwt.jwt.payload.additionalClaims.cnf).toEqual({ jwk: { ...holderJwk.toJson(), kid: 'holder-kid' } })
     })
 
+    test('signs with a verification method whose id has a path', async () => {
+      const did = 'did:web:path-issuer.example'
+      const verificationMethodId = `${did}/keys/1`
+      const key = await kms.createKey({ type: { kty: 'OKP', crv: 'Ed25519' } })
+      await dids.import({
+        did,
+        didDocument: new DidDocument({
+          id: did,
+          verificationMethod: [
+            new VerificationMethod(
+              getJsonWebKey2020({ did, verificationMethodId, publicJwk: PublicJwk.fromPublicJwk(key.publicJwk) })
+            ),
+          ],
+          assertionMethod: [verificationMethodId],
+        }),
+        keys: [{ didDocumentRelativeKeyId: '/keys/1', kmsKeyId: key.keyId }],
+      })
+
+      const vcJwt = await w3cV2JwtCredentialService.signCredential(agentContext, {
+        alg: KnownJwaSignatureAlgorithms.EdDSA,
+        format: ClaimFormat.JwtW3cVc,
+        verificationMethod: verificationMethodId,
+        credential: JsonTransformer.fromJSON({ ...Ed256DidJwkJwtVcUnsigned, issuer: did }, W3cV2Credential),
+      })
+
+      expect(vcJwt.jwt.header.kid).toBe(verificationMethodId)
+    })
+
     test('throws when invalid credential is passed', async () => {
       const credentialJson = {
         '@context': ['https://www.w3.org/ns/credentials/v2'],
@@ -1298,6 +1326,42 @@ describe('W3cV2JwtCredentialService', () => {
 
           expect(boundPresentation.jwt.header.kid).toBe(`${did}#key-1`)
           expect(unboundPresentation.jwt.header.kid).toBe(`${did}#key-2`)
+        })
+
+        test.each([
+          ['a relative path', 'path-holder', 'keys/1', 'keys/1', '/keys/1'],
+          [
+            'an absolute path',
+            'absolute-path-holder',
+            'did:web:absolute-path-holder.example/keys/1',
+            'keys/1',
+            '/keys/1',
+          ],
+          ['a relative query', 'query-holder', '?key=1', '?key=1', '?key=1'],
+        ])('signs with an authentication method whose id is %s', async (_, host, methodId, keyId, suffix) => {
+          const did = `did:web:${host}.example`
+          const key = await kms.createKey({ type: { kty: 'OKP', crv: 'Ed25519' } })
+          await dids.import({
+            did,
+            didDocument: new DidDocument({
+              id: did,
+              verificationMethod: [
+                new VerificationMethod(
+                  getJsonWebKey2020({
+                    did,
+                    verificationMethodId: methodId,
+                    publicJwk: PublicJwk.fromPublicJwk(key.publicJwk),
+                  })
+                ),
+              ],
+              authentication: [methodId],
+            }),
+            keys: [{ didDocumentRelativeKeyId: keyId, kmsKeyId: key.keyId }],
+          })
+
+          const presentation = await signPresentationFor({ holder: did, credentials: [{ subjectIds: [did] }] })
+
+          expect(presentation.jwt.header.kid).toBe(`${did}${suffix}`)
         })
 
         test('throws when the cnf.kid is not an authentication method, without a holder', async () => {

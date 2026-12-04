@@ -10,6 +10,7 @@ import {
   parseDid,
   type VerificationMethod,
 } from '../dids'
+import { resolveDidUrlReference, tryParseDid } from '../dids/domain/parse'
 import { type KnownJwaSignatureAlgorithm, type PublicJwk } from '../kms'
 import { extractKeyFromHolderBinding, parseHolderBindingFromCredential } from '../sd-jwt-vc/utils'
 import { CREDENTIALS_UNDEFINED_TERMS_V2_URL } from './constants'
@@ -25,26 +26,15 @@ import { W3cV2SdJwtVerifiablePresentation } from './sd-jwt-vc/W3cV2SdJwtVerifiab
 export async function validateAndResolveVerificationMethod(
   agentContext: AgentContext,
   verificationMethod: string,
-  allowsPurposes?: DidPurpose[]
+  allowedPurposes?: DidPurpose[]
 ) {
   if (!isDid(verificationMethod)) {
     throw new CredoError('Only did identifiers are supported as verification method')
   }
 
-  const parsedDid = parseDid(verificationMethod)
-  if (!parsedDid.fragment) {
-    throw new CredoError(`didUrl '${parsedDid.didUrl}' does not contain a '#'. Unable to derive key from did document`)
-  }
-
-  const dids = agentContext.resolve(DidsApi)
-  const { didDocument, keys } = await dids.resolveCreatedDidDocumentWithKeys(parsedDid.did)
-  const verificationMethodObject = didDocument.dereferenceKey(verificationMethod, allowsPurposes)
-  const publicJwk = getPublicJwkFromVerificationMethod(verificationMethodObject)
-
-  const key = getDidDocumentKeyForVerificationMethod(verificationMethodObject, keys)
-  publicJwk.keyId = key?.kmsKeyId ?? publicJwk.legacyKeyId
-  publicJwk.kmsBackend = key?.kmsBackend
-
+  const { publicJwk } = await agentContext
+    .resolve(DidsApi)
+    .resolveVerificationMethodFromCreatedDidRecord(verificationMethod, allowedPurposes)
   return publicJwk
 }
 
@@ -108,7 +98,7 @@ export async function resolvePresentationSigner(
     .findVerificationMethodsByPurpose(['authentication'])
     .filter(
       (method) =>
-        method.controller === signerDid && (method.id.startsWith('#') || method.id.startsWith(`${signerDid}#`))
+        method.controller === signerDid && tryParseDid(resolveDidUrlReference(signerDid, method.id))?.did === signerDid
     )
   // A did record without keys predates kms key ids, and signs with the legacy key id. A record with keys can miss
   // methods from before them (a cheqd did updated since), so only a method a credential is bound to may use it then.
@@ -184,7 +174,7 @@ export async function resolvePresentationSigner(
     publicJwk,
     cnf: {
       // Some DID documents (e.g. did:peer:4) use relative ids, while a cnf kid is always absolute
-      kid: selectedMethod.id.startsWith('#') ? `${signerDid}${selectedMethod.id}` : selectedMethod.id,
+      kid: resolveDidUrlReference(signerDid, selectedMethod.id),
     },
   }
 }
