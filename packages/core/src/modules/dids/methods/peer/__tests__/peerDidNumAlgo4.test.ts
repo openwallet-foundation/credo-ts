@@ -74,6 +74,8 @@ describe('peerDidNumAlgo4', () => {
         name: 'has an absolute embedded verification method id',
         inputDocument: { authentication: [{ ...verificationMethod, id: 'did:example:123#key-1' }] },
       },
+      { name: 'has an alsoKnownAs that is not a list of strings', inputDocument: { alsoKnownAs: 'did:example:123' } },
+      { name: 'is not a valid did document', inputDocument: { verificationMethod: 'not-a-list' } },
       {
         name: 'has an absolute service id',
         inputDocument: {
@@ -96,6 +98,19 @@ describe('peerDidNumAlgo4', () => {
       })
 
       expect(didToNumAlgo4DidDocument(did).authentication).toEqual(['#key-1', 'did:example:123#key-1'])
+    })
+
+    test('adds the other form to the alsoKnownAs of the input document', () => {
+      const did = inputDocumentToLongFormDid({
+        alsoKnownAs: ['did:example:alias'],
+        verificationMethod: [verificationMethod],
+      })
+      const shortFormDid = getShortFormDidPeer4(did)
+
+      expect(didToNumAlgo4DidDocument(did).alsoKnownAs).toEqual(['did:example:alias', shortFormDid])
+      const shortFormDocument = didToNumAlgo4DidDocument(did, shortFormDid)
+      expect(shortFormDocument.alsoKnownAs).toEqual(['did:example:alias', did])
+      expect(getLongFormDidPeer4(shortFormDocument)).toBe(did)
     })
 
     test('rejects a long form whose hash does not match its document', () => {
@@ -183,6 +198,31 @@ describe('peerDidNumAlgo4', () => {
   })
 
   describe('didDocumentToNumAlgo4Did', () => {
+    test('keeps the aliases of the creator and drops the forms of the did', () => {
+      const { longFormDid, shortFormDid } = didDocumentToNumAlgo4Did(
+        new DidDocument({
+          id: '',
+          alsoKnownAs: ['did:example:alias'],
+          verificationMethod: [verificationMethod],
+        } as never)
+      )
+
+      const didDocument = didToNumAlgo4DidDocument(longFormDid)
+      expect(didDocument.alsoKnownAs).toEqual(['did:example:alias', shortFormDid])
+      expect(didDocumentToNumAlgo4Did(didDocument).longFormDid).toBe(longFormDid)
+    })
+
+    test('rejects an input document that the did would not resolve with', () => {
+      expect(() =>
+        didDocumentToNumAlgo4Did(
+          new DidDocument({
+            id: '',
+            verificationMethod: [{ ...verificationMethod, id: 'did:example:123#key-1' }],
+          } as never)
+        )
+      ).toThrow(/must only have relative identifiers/)
+    })
+
     test('transforms method 4 peer did document to a did', async () => {
       const longFormDid = didPeer4zQmUJdJ.id
       const shortFormDid = didPeer4zQmUJdJ.alsoKnownAs[0]

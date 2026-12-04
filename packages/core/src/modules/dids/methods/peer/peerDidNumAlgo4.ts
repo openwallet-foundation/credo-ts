@@ -63,11 +63,33 @@ const VERIFICATION_RELATIONSHIPS = [
 ] as const
 
 /**
- * Decode the input document of a long form did:peer:4. It has no `id` and only relative identifiers, as its DID
- * is not known when it is created.
+ * Why an input document of a did:peer:4 is not valid, or undefined when it is. It has no `id` and only relative
+ * identifiers, as its DID is not known when it is created, and its own `alsoKnownAs` is a list of strings.
  *
  * @see https://identity.foundation/peer-did-method-spec/#creating-a-did
  */
+function getInputDocumentError(inputDocument: Record<string, unknown>): string | undefined {
+  if (inputDocument.id !== undefined) return 'it must not have an id'
+
+  const { alsoKnownAs } = inputDocument
+  if (alsoKnownAs !== undefined && !(Array.isArray(alsoKnownAs) && alsoKnownAs.every((a) => typeof a === 'string'))) {
+    return 'its alsoKnownAs must be a list of strings'
+  }
+
+  const items = [
+    inputDocument.verificationMethod,
+    inputDocument.service,
+    ...VERIFICATION_RELATIONSHIPS.map((relationship) => inputDocument[relationship]),
+  ].flatMap((value) => (Array.isArray(value) ? value : []))
+  for (const item of items) {
+    const id = item && typeof item === 'object' ? (item as Record<string, unknown>).id : undefined
+    if (typeof id === 'string' && ABSOLUTE_IRI_RE.test(id)) {
+      return `it must only have relative identifiers, but has '${id}'`
+    }
+  }
+}
+
+/** Decode the input document of a long form did:peer:4 */
 function decodeInputDocument(did: string, encodedDocument: string): Record<string, unknown> {
   let inputDocument: unknown
   try {
@@ -87,23 +109,9 @@ function decodeInputDocument(did: string, encodedDocument: string): Record<strin
     throw new PeerDidResolutionError(`Encoded document of did ${did} is not a JSON object`, 'invalidDidDocument')
   }
   const inputDocumentJson = inputDocument as Record<string, unknown>
-  if (inputDocumentJson.id !== undefined) {
-    throw new PeerDidResolutionError(`Input document of did ${did} must not have an id`, 'invalidDidDocument')
-  }
-
-  const items = [
-    inputDocumentJson.verificationMethod,
-    inputDocumentJson.service,
-    ...VERIFICATION_RELATIONSHIPS.map((relationship) => inputDocumentJson[relationship]),
-  ].flatMap((value) => (Array.isArray(value) ? value : []))
-  for (const item of items) {
-    const id = item && typeof item === 'object' ? (item as Record<string, unknown>).id : undefined
-    if (typeof id === 'string' && ABSOLUTE_IRI_RE.test(id)) {
-      throw new PeerDidResolutionError(
-        `Input document of did ${did} must only have relative identifiers, but has '${id}'`,
-        'invalidDidDocument'
-      )
-    }
+  const error = getInputDocumentError(inputDocumentJson)
+  if (error) {
+    throw new PeerDidResolutionError(`Input document of did ${did} is not valid: ${error}`, 'invalidDidDocument')
   }
 
   return inputDocumentJson
@@ -137,11 +145,16 @@ export function didToNumAlgo4DidDocument(didUrl: string, resolvedDid?: string) {
   const didDocumentJson = decodeInputDocument(longFormDid, encodedDocument)
 
   didDocumentJson.id = contextDid
-  didDocumentJson.alsoKnownAs = [contextDid === longFormDid ? shortFormDid : longFormDid]
+  // Contextualizing adds the other form to the aliases of the input document
+  const otherFormDid = contextDid === longFormDid ? shortFormDid : longFormDid
+  didDocumentJson.alsoKnownAs = [...new Set([...((didDocumentJson.alsoKnownAs as string[]) ?? []), otherFormDid])]
 
   // Populate all verification methods without controller
   const addControllerIfNotPresent = (item: unknown) => {
-    if (Array.isArray(item)) item.forEach(addControllerIfNotPresent)
+    if (Array.isArray(item)) {
+      item.forEach(addControllerIfNotPresent)
+      return
+    }
 
     if (item && typeof item === 'object' && (item as Record<string, unknown>).controller === undefined) {
       ;(item as Record<string, unknown>).controller = contextDid
@@ -153,8 +166,15 @@ export function didToNumAlgo4DidDocument(didUrl: string, resolvedDid?: string) {
     addControllerIfNotPresent(didDocumentJson[relationship])
   }
 
-  const didDocument = JsonTransformer.fromJSON(didDocumentJson, DidDocument)
-  return didDocument
+  try {
+    return JsonTransformer.fromJSON(didDocumentJson, DidDocument)
+  } catch (error) {
+    throw new PeerDidResolutionError(
+      `Input document of did ${longFormDid} is not a valid did document: ${error}`,
+      'invalidDidDocument',
+      { cause: error instanceof Error ? error : undefined }
+    )
+  }
 }
 
 /**
@@ -176,13 +196,23 @@ export function didDocumentToNumAlgo4Did(didDocument: DidDocument) {
     }
   }
   didDocumentJson.id = undefined
-  didDocumentJson.alsoKnownAs = undefined
+  // Resolution adds the forms of the DID, so only the aliases of the creator are encoded
+  const aliases = (didDocumentJson.alsoKnownAs as string[] | undefined)?.filter(
+    (alias) => !areEquivalentDidPeer4Forms(alias, didDocument.id)
+  )
+  didDocumentJson.alsoKnownAs = aliases?.length ? aliases : undefined
   deleteControllerIfPresent(didDocumentJson.verificationMethod)
   deleteControllerIfPresent(didDocumentJson.authentication)
   deleteControllerIfPresent(didDocumentJson.assertionMethod)
   deleteControllerIfPresent(didDocumentJson.keyAgreement)
   deleteControllerIfPresent(didDocumentJson.capabilityDelegation)
   deleteControllerIfPresent(didDocumentJson.capabilityInvocation)
+
+  // Fail here rather than create a did that does not resolve
+  const error = getInputDocumentError(didDocumentJson)
+  if (error) {
+    throw new CredoError(`Input document of a new did:peer:4 is not valid: ${error}`)
+  }
 
   // Construct encoded document by prefixing did document with multicodec prefix for JSON
   const buffer = TypedArrayEncoder.concat([

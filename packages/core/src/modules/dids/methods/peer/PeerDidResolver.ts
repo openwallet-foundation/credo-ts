@@ -101,7 +101,8 @@ export class PeerDidResolver implements DidResolver {
     if (numAlgo === PeerDidNumAlgo.ShortFormAndLongForm) {
       if (!isShortFormDidPeer4(did)) return didToNumAlgo4DidDocument(did)
 
-      // A short form is only a tag of the record of its long form, and one tag is faster to query than `$or`
+      // A short form is only a tag of the record of its long form, and one tag is faster to query than `$or`. A record
+      // keyed by a short form has no long form to decode, so it never resolved, also when `did` was queried too.
       const [didRecord] = await didRepository.findByQuery(agentContext, { alternativeDids: [did] }, { limit: 1 })
 
       if (!didRecord) {
