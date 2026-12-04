@@ -1,12 +1,10 @@
 import {
   AgentContext,
-  areEquivalentDidPeer4Forms,
   type DidDocument,
   DidKey,
-  DidRepository,
   DidResolverService,
   DidsApi,
-  didToNumAlgo4DidDocument,
+  getLongFormDidPeer4,
   getPublicJwkFromVerificationMethod,
   injectable,
   isShortFormDidPeer4,
@@ -17,7 +15,6 @@ import {
 import {
   getResolvedDidcommServiceWithSigningKeyId,
   toAbsoluteDidUrl,
-  toDidUrlOfDid,
   toKeyAgreement,
 } from '../modules/connections/services/helpers'
 import { DidCommOutOfBandRole } from '../modules/oob/domain/DidCommOutOfBandRole'
@@ -36,7 +33,7 @@ type ResolvedRecipientKey = {
 
 type ResolvedSender = {
   publicJwk: Kms.PublicJwk
-  /** The sender DID in the form of the resolved document, when the skid names it in the other did:peer:4 form */
+  /** The sender DID in the form of its record, when the skid names it in the other did:peer:4 form */
   did: string
 }
 
@@ -100,7 +97,7 @@ export class DidCommV2KeyResolver {
    * Resolve the sender key and the sender DID from skid (DID URL).
    *
    * A peer may name its did:peer:4 in the short form after it sent the long form. The short form resolves
-   * from the stored record, and the document of that record has the long form as its id.
+   * from the stored long form, which its document names in `alsoKnownAs`.
    */
   public async resolveSender(agentContext: AgentContext, skid: string): Promise<ResolvedSender | null> {
     if (!skid.startsWith('did:')) return null
@@ -113,7 +110,7 @@ export class DidCommV2KeyResolver {
       let vmId: string | undefined
 
       if (skid.includes('#')) {
-        const vm = didDocument.dereferenceKey(toDidUrlOfDid(skid, senderDid), ['keyAgreement'])
+        const vm = didDocument.dereferenceKey(skid, ['keyAgreement'])
         senderJwk = getPublicJwkFromVerificationMethod(vm)
         vmId = typeof vm === 'object' && vm !== null && 'id' in vm ? (vm as { id: string }).id : undefined
       } else {
@@ -135,42 +132,30 @@ export class DidCommV2KeyResolver {
   }
 
   /**
-   * The document of a DID, and the DID in the form of that document.
-   *
-   * A did:peer:4 in the short form resolves from the stored long form, which is the id of its document.
+   * The document of a DID, and the DID in the form of its stored record. The records of the agent, such as a
+   * connection, name a did:peer:4 by its long form.
    */
   public async resolveDidDocument(
     agentContext: AgentContext,
     did: string
   ): Promise<{ didDocument: DidDocument; did: string }> {
-    const longFormDid = await this.findLongFormDidPeer4(agentContext, did)
-    const didDocument = longFormDid
-      ? didToNumAlgo4DidDocument(longFormDid)
-      : await this.didResolverService.resolveDidDocument(agentContext, did)
-
-    return { didDocument, did: areEquivalentDidPeer4Forms(did, didDocument.id) ? didDocument.id : did }
+    const didDocument = await this.didResolverService.resolveDidDocument(agentContext, did)
+    return { didDocument, did: getLongFormDidPeer4(didDocument) ?? did }
   }
 
   /**
    * The DID in the form of its stored record: the long form, when `did` is the short form of a did:peer:4
-   * that the agent holds. The records of the agent, such as a connection, name a DID in that form.
+   * that the agent holds.
    */
   public async toRecordFormDid(agentContext: AgentContext, did: string): Promise<string> {
-    return (await this.findLongFormDidPeer4(agentContext, did)) ?? did
-  }
+    // Only a short form has another record form, and resolving any other DID could reach the network
+    if (!isShortFormDidPeer4(did)) return did
 
-  /**
-   * The did:peer resolver finds the record of a short form with an `$or` query on two tags, which a large
-   * store answers slowly. A peer sends its short form in each message, so this lookup uses the one tag
-   * that has it.
-   */
-  private async findLongFormDidPeer4(agentContext: AgentContext, did: string): Promise<string | null> {
-    if (!isShortFormDidPeer4(did)) return null
-
-    const didRepository = agentContext.dependencyManager.resolve(DidRepository)
-    const [didRecord] = await didRepository.findByQuery(agentContext, { alternativeDids: [did] }, { limit: 1 })
-    // The long form holds the document and its hash is the short form, so the record cannot name another DID
-    return didRecord && areEquivalentDidPeer4Forms(didRecord.did, did) ? didRecord.did : null
+    try {
+      return (await this.resolveDidDocument(agentContext, did)).did
+    } catch {
+      return did
+    }
   }
 
   // ── Private resolution paths ──────────────────────────────────────────
@@ -185,9 +170,7 @@ export class DidCommV2KeyResolver {
     try {
       const dids = agentContext.resolve(DidsApi)
       const { didDocument, keys } = await dids.resolveCreatedDidDocumentWithKeys(didOnly)
-      // The record of a did:peer:4 answers for the short form too, and its document has the long form as its id
-      const recipientDid = areEquivalentDidPeer4Forms(didOnly, didDocument.id) ? didDocument.id : didOnly
-      const verificationMethod = didDocument.dereferenceKey(toDidUrlOfDid(keyRef, recipientDid), ['keyAgreement'])
+      const verificationMethod = didDocument.dereferenceKey(keyRef, ['keyAgreement'])
       const publicJwk = getPublicJwkFromVerificationMethod(verificationMethod)
 
       const key = keys?.find(({ didDocumentRelativeKeyId }) => verificationMethod.id.endsWith(didDocumentRelativeKeyId))
@@ -196,7 +179,8 @@ export class DidCommV2KeyResolver {
       return {
         recipientKey: toKeyAgreementWithKeyId(publicJwk, keyId, key?.kmsBackend),
         matchedKid: kid,
-        recipientDid,
+        // The rest of the agent names a did:peer:4 by its long form, also when the kid has the short form
+        recipientDid: getLongFormDidPeer4(didDocument) ?? didOnly,
       }
     } catch {
       return null

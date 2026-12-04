@@ -5,7 +5,7 @@ import {
   didKeyToVerkey,
   EventEmitter,
   filterContextCorrelationId,
-  getDidPeer4ShortFormForEquivalence,
+  getShortFormDidPeer4,
   injectable,
   isDidKey,
   Kms,
@@ -479,7 +479,7 @@ export class DidCommMediationRecipientService {
       // registered with registerRecipientDidForV2Routing, the did itself (did:peer:4 in short form).
       // A v2 forward names the did in `next`, so the did must go as well.
       const recipientDids = recipientKeys.map((key) => new DidKey(key).did)
-      if (did) recipientDids.push(getDidPeer4ShortFormForEquivalence(did) ?? did)
+      if (did) recipientDids.push(getShortFormDidPeer4(did))
       await this.keylistUpdateAndAwaitV2(
         agentContext,
         mediationRecord,

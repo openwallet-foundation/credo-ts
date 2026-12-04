@@ -1,10 +1,4 @@
-import {
-  type AgentContext,
-  type DidDocument,
-  getDidPeer4ShortFormForEquivalence,
-  Kms,
-  TypedArrayEncoder,
-} from '@credo-ts/core'
+import { type AgentContext, type DidDocument, getShortFormDidPeer4, Kms, TypedArrayEncoder } from '@credo-ts/core'
 
 import { DidCommMediationRecipientService } from './DidCommMediationRecipientService'
 
@@ -18,7 +12,7 @@ import { DidCommMediationRecipientService } from './DidCommMediationRecipientSer
 export async function getMediationRecordForDidDocument(agentContext: AgentContext, didDocument: DidDocument) {
   const mediationRecipientService = agentContext.resolve(DidCommMediationRecipientService)
 
-  const recipientDid = getDidPeer4ShortFormForEquivalence(didDocument.id) ?? didDocument.id
+  const recipientDid = getShortFormDidPeer4(didDocument.id)
   const [recordByDid] = await mediationRecipientService.findAllMediatorsByQuery(agentContext, {
     recipientDids: [recipientDid],
   })

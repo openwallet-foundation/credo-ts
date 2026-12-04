@@ -1,14 +1,13 @@
 import { CredoError } from '../../../../error'
 
-import { getAlternativeDidsForNumAlgo4Did } from './peerDidNumAlgo4'
+import { getShortFormDidPeer4, isLongFormDidPeer4, isShortFormDidPeer4 } from './peerDidNumAlgo4'
 
+// Numalgo 4 has its own patterns in peerDidNumAlgo4
 const PEER_DID_REGEX =
-  /^did:peer:(([01](z)([1-9a-km-zA-HJ-NP-Z]{5,200}))|(2((\.[AEVID](z)([1-9a-km-zA-HJ-NP-Z]{5,200}))+(\.(S)[0-9a-zA-Z=]*)*))|([4](z[1-9a-km-zA-HJ-NP-Z]{46})(:z[1-9a-km-zA-HJ-NP-Z]{6,}){0,1}))$/
+  /^did:peer:(([01](z)([1-9a-km-zA-HJ-NP-Z]{5,200}))|(2((\.[AEVID](z)([1-9a-km-zA-HJ-NP-Z]{5,200}))+(\.(S)[0-9a-zA-Z=]*)*)))$/
 
 export function isValidPeerDid(did: string): boolean {
-  const isValid = PEER_DID_REGEX.test(did)
-
-  return isValid
+  return PEER_DID_REGEX.test(did) || isShortFormDidPeer4(did) || isLongFormDidPeer4(did)
 }
 
 export enum PeerDidNumAlgo {
@@ -40,7 +39,8 @@ export function getNumAlgoFromPeerDid(did: string) {
  * @returns array of alternative dids or undefined if not applicable
  */
 export function getAlternativeDidsForPeerDid(did: string) {
-  if (getNumAlgoFromPeerDid(did) === PeerDidNumAlgo.ShortFormAndLongForm) {
-    return getAlternativeDidsForNumAlgo4Did(did)
+  // The record of a did:peer:4 is keyed by the long form, which has the short form as its alternative
+  if (getNumAlgoFromPeerDid(did) === PeerDidNumAlgo.ShortFormAndLongForm && isLongFormDidPeer4(did)) {
+    return [getShortFormDidPeer4(did)]
   }
 }

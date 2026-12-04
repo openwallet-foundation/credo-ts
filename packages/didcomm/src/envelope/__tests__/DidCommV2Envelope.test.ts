@@ -3,9 +3,9 @@ import {
   DidKey,
   didDocumentToNumAlgo2Did,
   didToNumAlgo2DidDocument,
-  getDidPeer4ShortFormForEquivalence,
   getEd25519VerificationKey2018,
   getPublicJwkFromVerificationMethod,
+  getShortFormDidPeer4,
   getX25519KeyAgreementKey2019,
   Kms,
   NewDidCommV2Service,
@@ -226,7 +226,7 @@ describe('DidCommV2Envelope', () => {
     const current = await createKeyAgreementDid()
     const peer = await createKeyAgreementDid()
     peer.publicJwk.keyId = peer.didUrl
-    const shortForm = getDidPeer4ShortFormForEquivalence(current.did)
+    const shortForm = getShortFormDidPeer4(current.did)
     expect(shortForm).toBeDefined()
     expect(shortForm).not.toBe(current.did)
 

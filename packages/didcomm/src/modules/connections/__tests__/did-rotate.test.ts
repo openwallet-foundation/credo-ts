@@ -2,10 +2,10 @@ import {
   DidDocumentBuilder,
   DidKey,
   didDocumentToNumAlgo2Did,
-  getDidPeer4ShortFormForEquivalence,
   getEd25519VerificationKey2018,
   getJsonWebKey2020,
   getPublicJwkFromVerificationMethod,
+  getShortFormDidPeer4,
   getX25519KeyAgreementKey2019,
   JsonEncoder,
   JwsService,
@@ -824,7 +824,7 @@ describe('DIDComm V2 Ending a Relationship E2E tests', () => {
     expect(outer.next).toEqual(new DidKey(r2.publicJwk).did)
 
     const inner = await openForward(outer.enclosed, r2)
-    expect(inner.next).toEqual(getDidPeer4ShortFormForEquivalence(theirDid) ?? theirDid)
+    expect(inner.next).toEqual(getShortFormDidPeer4(theirDid))
 
     const bobRecipient = await bobAgent.dependencyManager
       .resolve(DidCommV2KeyResolver)
@@ -1893,7 +1893,7 @@ describe('DIDComm V2 multi-use OOB inviter-side rotation', () => {
         agentContext,
         {
           ...(payload as DidCommV2PlaintextMessage),
-          to: [getDidPeer4ShortFormForEquivalence(invitationDid) as string],
+          to: [getShortFormDidPeer4(invitationDid)],
         },
         keys
       )
@@ -2002,7 +2002,7 @@ describe('DIDComm V2 multi-use OOB inviter-side rotation', () => {
         agentContext,
         {
           ...(payload as DidCommV2PlaintextMessage),
-          to: [getDidPeer4ShortFormForEquivalence(pairwiseDid) as string],
+          to: [getShortFormDidPeer4(pairwiseDid)],
         },
         keys
       )

@@ -479,7 +479,7 @@ describe('DidResolverService', () => {
     expect(await cache.get(agentContext, 'did:resolver:did:key:mismatch')).toBeNull()
   })
 
-  it('should accept the long form did document when resolving a short form did:peer:4', async () => {
+  it("should return an error with 'invalidDidDocument' for a long form document when resolving a short form did:peer:4", async () => {
     const shortFormDid = 'did:peer:4zQmUgFc9wpM9XnHRwUMoe7Q2JNR3ohxGi3X7kZSULHUoshW'
     const longFormDid = `${shortFormDid}:zqnSoyMuJhPmvnGSRJyrk4V9ENoEdPsCM5bEUsbjb4eT1GHC57x9bT3AqddWsU`
     mockFunction(peerResolverMock.resolve).mockResolvedValue({
@@ -490,6 +490,7 @@ describe('DidResolverService', () => {
 
     const result = await didResolverService.resolve(agentContext, shortFormDid)
 
-    expect(result.didDocument?.id).toBe(longFormDid)
+    expect(result.didDocument).toBeNull()
+    expect(result.didResolutionMetadata.error).toBe('invalidDidDocument')
   })
 })

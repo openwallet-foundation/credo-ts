@@ -8,8 +8,7 @@ import { CacheModuleConfig } from '../../cache'
 import { DidsModuleConfig } from '../DidsModuleConfig'
 import { DidDocument } from '../domain'
 import type { DidResolver } from '../domain/DidResolver'
-import { parseDid } from '../domain/parse'
-import { getAlternativeDidsForNumAlgo4Did } from '../methods/peer/peerDidNumAlgo4'
+import { parseDid, tryParseDid } from '../domain/parse'
 import { DidRepository } from '../repository'
 import type { DidResolutionOptions, DidResolutionResult, ParsedDid } from '../types'
 
@@ -176,12 +175,9 @@ export class DidResolverService {
     await cache.remove(agentContext, cacheKey, { scope: cacheScope })
   }
 
-  /**
-   * A short form did:peer:4 resolves to the document of its long form, which is bound to it by hash.
-   */
   private ensureDidDocumentIdMatchesDid(parsed: ParsedDid, result: DidResolutionResult): DidResolutionResult {
     const id = result.didDocument?.id
-    if (!id || id === parsed.did || getAlternativeDidsForNumAlgo4Did(id)?.includes(parsed.did)) return result
+    if (!id || id === parsed.did) return result
 
     return {
       didDocument: null,
@@ -202,6 +198,16 @@ export class DidResolverService {
 
   private findResolver(parsed: ParsedDid): DidResolver | null {
     return this.didsModuleConfig.resolvers.find((r) => r.supportedMethods.includes(parsed.method)) ?? null
+  }
+
+  /**
+   * Whether a did document stored on a created did record can be used instead of resolving the did. The resolver
+   * of the method decides, and for a method without a resolver the record is the only source.
+   */
+  public allowsLocalDidRecord(did: string): boolean {
+    const parsed = tryParseDid(did)
+    const resolver = parsed ? this.findResolver(parsed) : null
+    return !resolver || resolver.allowsLocalDidRecord === true
   }
 
   /**

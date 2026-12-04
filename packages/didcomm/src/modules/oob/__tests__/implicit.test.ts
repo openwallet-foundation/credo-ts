@@ -2,7 +2,7 @@ import {
   type BaseEvent,
   type DidDocumentKey,
   DidRepository,
-  getDidPeer4ShortFormForEquivalence,
+  getShortFormDidPeer4,
   isShortFormDidPeer4,
   Kms,
 } from '@credo-ts/core'
@@ -195,7 +195,7 @@ describe('out of band implicit', () => {
       didCommVersion: 'v2',
       label: 'alice',
     })
-    const aliceShortDid = aliceFaberConnection?.did && getDidPeer4ShortFormForEquivalence(aliceFaberConnection.did)
+    const aliceShortDid = aliceFaberConnection?.did && getShortFormDidPeer4(aliceFaberConnection.did)
     if (!aliceFaberConnection || !aliceShortDid) throw new Error('Expected a did:peer:4 connection')
 
     const envelope = faberAgent.dependencyManager.resolve(DidCommEnvelopeRegistry).getEnvelopeForDidCommVersion('v2')
@@ -1355,7 +1355,7 @@ function captureAuthcryptMessages(agent: Agent) {
   const didForm = (didUrl?: string): DidForm => {
     const did = didUrl?.split('#')[0] ?? ''
     if (isShortFormDidPeer4(did)) return 'short'
-    return getDidPeer4ShortFormForEquivalence(did) ? 'long' : 'other'
+    return getShortFormDidPeer4(did) !== did ? 'long' : 'other'
   }
   const messages: Array<{ forms: Record<'from' | 'skid' | 'kid', DidForm> & { to: string }; size: number }> = []
   const envelopeService = agent.dependencyManager.resolve(DidCommV2EnvelopeService)

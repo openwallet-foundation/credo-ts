@@ -5,7 +5,7 @@ import {
   CredoError,
   DidRepository,
   DidsApi,
-  getDidPeer4ShortFormForEquivalence,
+  getShortFormDidPeer4,
   InjectionSymbols,
   inject,
   injectable,
@@ -57,7 +57,7 @@ const FIRST_MESSAGE_CONNECTION_ID_NAMESPACE = '6b238103-2e51-4a24-9fd0-8d4223f63
 
 const firstMessageConnectionId = (ourDid: string, theirDid: string): string =>
   utils.uuidFromName(
-    [ourDid, theirDid].map((did) => getDidPeer4ShortFormForEquivalence(did) ?? did).join(' '),
+    [ourDid, theirDid].map((did) => getShortFormDidPeer4(did)).join(' '),
     FIRST_MESSAGE_CONNECTION_ID_NAMESPACE
   )
 

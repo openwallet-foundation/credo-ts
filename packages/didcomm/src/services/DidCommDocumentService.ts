@@ -353,16 +353,14 @@ export class DidCommDocumentService {
       })
     }
 
-    if (didRecord.didDocument) {
+    // The resolver of the method decides whether a stored document can be used instead of resolving the did
+    if (didRecord.didDocument && this.didResolverService.allowsLocalDidRecord(didRecord.did)) {
       return {
         keys: didRecord.keys,
         didDocument: didRecord.didDocument,
       }
     }
 
-    // TODO: we should somehow store the did document on the record if the did method allows it
-    // E.g. for did:key we don't want to store it, but if we still have a did:indy record we do want to store it
-    // If the did document is not stored on the did record, we resolve it
     const didDocument = await this.didResolverService.resolveDidDocument(agentContext, didRecord.did)
 
     return {
@@ -399,7 +397,10 @@ export class DidCommDocumentService {
     if (!didRecord) {
       throw new RecordNotFoundError(`Created did for ${did} not found`, { recordType: DidRecord.type })
     }
-    const didDocument = didRecord.didDocument ?? (await this.didResolverService.resolveDidDocument(agentContext, did))
+    const didDocument =
+      didRecord.didDocument && didRecord.did === did && this.didResolverService.allowsLocalDidRecord(did)
+        ? didRecord.didDocument
+        : await this.didResolverService.resolveDidDocument(agentContext, did)
     didDocument.findVerificationMethodByPublicKey(publicJwk)
     return { didDocument, keys: didRecord.keys }
   }

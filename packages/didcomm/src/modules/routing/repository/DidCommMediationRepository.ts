@@ -2,7 +2,7 @@ import type { AgentContext } from '@credo-ts/core'
 
 import {
   EventEmitter,
-  getDidPeer4ShortFormForEquivalence,
+  getShortFormDidPeer4,
   InjectionSymbols,
   inject,
   injectable,
@@ -40,12 +40,12 @@ export class DidCommMediationRepository extends Repository<DidCommMediationRecor
    * The mediator stores canonical routing DIDs at keylist-update time.
    */
   public async getSingleByRecipientDid(agentContext: AgentContext, recipientDid: string) {
-    const canonicalDid = getDidPeer4ShortFormForEquivalence(recipientDid) ?? recipientDid
+    const canonicalDid = getShortFormDidPeer4(recipientDid)
     return this.getSingleByQuery(agentContext, { recipientDids: [canonicalDid] })
   }
 
   public async findSingleByRecipientDid(agentContext: AgentContext, recipientDid: string) {
-    const canonicalDid = getDidPeer4ShortFormForEquivalence(recipientDid) ?? recipientDid
+    const canonicalDid = getShortFormDidPeer4(recipientDid)
     return this.findSingleByQuery(agentContext, { recipientDids: [canonicalDid] })
   }
 

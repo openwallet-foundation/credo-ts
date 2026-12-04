@@ -31,7 +31,7 @@ import {
   type PeerDidNumAlgo4CreateOptions,
   VerificationMethod,
 } from '../../../dids'
-import { getAlternativeDidsForNumAlgo4Did } from '../../../dids/methods/peer/peerDidNumAlgo4'
+import { getShortFormDidPeer4 } from '../../../dids/methods/peer/peerDidNumAlgo4'
 import {
   type Ed25519PublicJwk,
   KeyManagementApi,
@@ -1455,10 +1455,10 @@ describe('W3cV2SdJwtCredentialService', () => {
 
       test('throws when the holder is a short form did:peer:4', async () => {
         const longFormDid = await createPeerDid4()
-        const [shortFormDid] = getAlternativeDidsForNumAlgo4Did(longFormDid) ?? []
+        const shortFormDid = getShortFormDidPeer4(longFormDid)
 
         await expect(signPresentationBoundTo([`${longFormDid}#key-1`], shortFormDid)).rejects.toThrow(
-          `Presentation holder '${shortFormDid}' is not the id of its did document '${longFormDid}'`
+          `Presentation holder '${shortFormDid}' is not the did '${longFormDid}'`
         )
       })
 

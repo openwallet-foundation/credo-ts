@@ -816,7 +816,7 @@ describe('DidCommDocumentService', () => {
     }
     const createService = (id: string, uri: string) =>
       new NewDidCommV2Service({ id, serviceEndpoint: new NewDidCommV2ServiceEndpoint({ uri }) })
-    // PeerDidResolver returns a short-form did:peer:4 as the document of its long form, with the long form as id
+    // PeerDidResolver contextualizes the stored long form for the short form, with the short form as id
     const { shortFormDid, longFormDid } = didDocumentToNumAlgo4Did(
       new DidDocument({
         id: placeholderDid,
@@ -830,7 +830,9 @@ describe('DidCommDocumentService', () => {
     )
 
     test('resolveServicesFromDid resolves the service the DID URL identifies', async () => {
-      mockFunction(didResolverService.resolveDidDocument).mockResolvedValue(didToNumAlgo4DidDocument(longFormDid))
+      mockFunction(didResolverService.resolveDidDocument).mockResolvedValue(
+        didToNumAlgo4DidDocument(longFormDid, shortFormDid)
+      )
 
       const resolved = await didCommDocumentService.resolveServicesFromDid(agentContext, `${shortFormDid}#service-1`)
 
@@ -838,7 +840,9 @@ describe('DidCommDocumentService', () => {
     })
 
     test('getSupportedDidCommVersionsFromDidDoc finds the service the DID URL identifies', async () => {
-      mockFunction(didResolverService.resolveDidDocument).mockResolvedValue(didToNumAlgo4DidDocument(longFormDid))
+      mockFunction(didResolverService.resolveDidDocument).mockResolvedValue(
+        didToNumAlgo4DidDocument(longFormDid, shortFormDid)
+      )
 
       const result = await didCommDocumentService.getSupportedDidCommVersionsFromDidDoc(
         agentContext,

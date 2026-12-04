@@ -6,7 +6,7 @@ import {
   DidRepository,
   DidResolverService,
   getAlternativeDidsForPeerDid,
-  getDidPeer4ShortFormForEquivalence,
+  getShortFormDidPeer4,
   isShortFormDidPeer4,
   RecordDuplicateError,
   utils,
@@ -56,11 +56,10 @@ export function getDidPeer4Addressing(connection?: DidCommConnectionRecord): {
   const { did, theirDid } = connection ?? {}
 
   // A rotation of the DID of the peer or of our DID makes the state stale, until the two steps happen again
-  const theirShortDid =
-    theirDid && state?.theirDid === theirDid ? getDidPeer4ShortFormForEquivalence(theirDid) : undefined
+  const theirShortDid = theirDid && state?.theirDid === theirDid ? getShortFormDidPeer4(theirDid) : undefined
   if (!theirDid || !theirShortDid || theirShortDid === theirDid) return {}
 
-  const ourShortDid = did && state?.ourDid === did ? getDidPeer4ShortFormForEquivalence(did) : undefined
+  const ourShortDid = did && state?.ourDid === did ? getShortFormDidPeer4(did) : undefined
   // `to` MUST have the DID of each recipient kid, so the short form is a second entry while the kid is long
   if (!ourShortDid) return { to: [theirDid, theirShortDid] }
 
@@ -80,7 +79,8 @@ export async function updateDidPeer4ShortFormState(
   wireTo?: string[]
 ): Promise<boolean> {
   const { did, theirDid } = connection
-  if (!theirDid || !getDidPeer4ShortFormForEquivalence(theirDid) || isShortFormDidPeer4(theirDid)) return false
+  // Only a long form did:peer:4 of the peer has a short form to switch to
+  if (!theirDid || getShortFormDidPeer4(theirDid) === theirDid) return false
 
   const state = connection.metadata.get(DidCommConnectionMetadataKeys.DidPeer4ShortForm) ?? {}
   const next = { ...state }

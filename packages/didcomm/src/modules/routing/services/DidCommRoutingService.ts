@@ -1,5 +1,5 @@
 import type { AgentContext } from '@credo-ts/core'
-import { CredoError, EventEmitter, getDidPeer4ShortFormForEquivalence, injectable, Kms } from '@credo-ts/core'
+import { CredoError, EventEmitter, getShortFormDidPeer4, injectable, Kms } from '@credo-ts/core'
 import { DidCommModuleConfig } from '../../../DidCommModuleConfig'
 import type { DidCommRouting } from '../../../models'
 import type { DidCommV2KeyAgreementJwk } from '../../../v2/types'
@@ -84,7 +84,7 @@ export class DidCommRoutingService {
     const mediationRecord = await this.mediationRecipientService.getById(agentContext, routing.mediatorId)
     if (mediationRecord.protocolVersion !== 'v2') return
 
-    const recipientDid = getDidPeer4ShortFormForEquivalence(did) ?? did
+    const recipientDid = getShortFormDidPeer4(did)
     const updatedRecord = await this.mediationRecipientService.keylistUpdateAndAwaitV2(agentContext, mediationRecord, [
       { recipientDid, action: KeylistUpdateActionV2.add },
     ])

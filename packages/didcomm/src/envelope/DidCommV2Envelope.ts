@@ -4,8 +4,8 @@ import {
   CredoError,
   DidKey,
   DidsApi,
-  getDidPeer4ShortFormForEquivalence,
   getPublicJwkFromVerificationMethod,
+  getShortFormDidPeer4,
   injectable,
   Kms,
   utils,
@@ -352,9 +352,7 @@ export class DidCommV2Envelope implements DidCommEnvelope<'v2'> {
       resolveSignerJwk: async (kid) => {
         const resolved = await this.keyResolver.resolveDidDocument(agentContext, kid.split('#')[0])
         signerDid = resolved.did
-        const verificationMethod = resolved.didDocument.dereferenceKey(toDidUrlOfDid(kid, resolved.did), [
-          'authentication',
-        ])
+        const verificationMethod = resolved.didDocument.dereferenceKey(kid, ['authentication'])
         return getPublicJwkFromVerificationMethod(verificationMethod)
       },
     })
@@ -552,7 +550,7 @@ function resolveRecipientNextForMediationForward(
   // CM 2.0 recipients register their connection did:peer with the mediator, so prefer
   // that DID (short-form canonicalized like the mediator's keylist store and lookup).
   const theirDid = connection?.theirDid
-  if (theirDid) return getDidPeer4ShortFormForEquivalence(theirDid) ?? theirDid
+  if (theirDid) return getShortFormDidPeer4(theirDid)
 
   // No recipient DID known: routing/2.0 allows a key for the last hop.
   return new DidKey(toKeyAgreement(recipientKey)).did
