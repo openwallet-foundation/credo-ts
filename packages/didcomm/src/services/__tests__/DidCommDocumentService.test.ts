@@ -38,6 +38,13 @@ describe('DidCommDocumentService', () => {
 
   beforeEach(async () => {
     didResolverService = new DidResolverServiceMock()
+    // Built on the mocked resolveDidDocument, which the tests set up and check
+    mockFunction(didResolverService.dereferenceVerificationMethod).mockImplementation(
+      async (agentContext, didUrl, { allowedPurposes } = {}) => {
+        const didDocument = await didResolverService.resolveDidDocument(agentContext, didUrl)
+        return { verificationMethod: didDocument.dereferenceKey(didUrl, allowedPurposes), didDocument }
+      }
+    )
     didRepository = new DidRepositoryMock()
     didCommDocumentService = new DidCommDocumentService(didResolverService, didRepository)
     agentContext = getAgentContext()
@@ -48,7 +55,9 @@ describe('DidCommDocumentService', () => {
       const error = new Error('test')
       mockFunction(didResolverService.resolveDidDocument).mockRejectedValue(error)
 
-      await expect(didCommDocumentService.resolveServicesFromDid(agentContext, 'did')).rejects.toThrow(error)
+      await expect(didCommDocumentService.resolveServicesFromDid(agentContext, 'did:example:alice')).rejects.toThrow(
+        error
+      )
     })
 
     test('resolves IndyAgentService', async () => {
@@ -192,10 +201,7 @@ describe('DidCommDocumentService', () => {
         agentContext,
         'did:sov:Q4zqM7aXqm7gDQkUVLng9h#test-id'
       )
-      expect(didResolverService.resolveDidDocument).toHaveBeenCalledWith(
-        agentContext,
-        'did:sov:Q4zqM7aXqm7gDQkUVLng9h#test-id'
-      )
+      expect(didResolverService.resolveDidDocument).toHaveBeenCalledWith(agentContext, 'did:sov:Q4zqM7aXqm7gDQkUVLng9h')
 
       expect(resolved).toHaveLength(1)
       const ed25519Key = Kms.PublicJwk.fromPublicKey({
@@ -213,10 +219,7 @@ describe('DidCommDocumentService', () => {
         agentContext,
         'did:sov:Q4zqM7aXqm7gDQkUVLng9h#test-id-2'
       )
-      expect(didResolverService.resolveDidDocument).toHaveBeenCalledWith(
-        agentContext,
-        'did:sov:Q4zqM7aXqm7gDQkUVLng9h#test-id-2'
-      )
+      expect(didResolverService.resolveDidDocument).toHaveBeenCalledWith(agentContext, 'did:sov:Q4zqM7aXqm7gDQkUVLng9h')
 
       expect(resolved[0].id).toEqual('did:sov:Q4zqM7aXqm7gDQkUVLng9h#test-id-2')
       expect(resolved[0].serviceEndpoint).toEqual('wss://test.com')
@@ -225,7 +228,7 @@ describe('DidCommDocumentService', () => {
       expect(resolved).toHaveLength(1)
     })
 
-    test('resolves the service a DID URL identifies when the service id is relative', async () => {
+    describe('a DID URL for a service with a relative id', () => {
       const did = 'did:example:relative'
       const recipientKey: VerificationMethod = {
         type: 'Ed25519VerificationKey2018',
@@ -235,21 +238,78 @@ describe('DidCommDocumentService', () => {
       }
       const createService = (id: string, serviceEndpoint: string) =>
         new DidCommV1Service({ id, serviceEndpoint, recipientKeys: [recipientKey.id], priority: 0 })
+
+      test('resolves the service it identifies', async () => {
+        mockFunction(didResolverService.resolveDidDocument).mockResolvedValue(
+          new DidDocument({
+            id: did,
+            verificationMethod: [recipientKey],
+            authentication: [recipientKey.id],
+            service: [
+              createService('#inline-0', 'https://first.example'),
+              createService('#inline-1', 'https://second.example'),
+            ],
+          })
+        )
+
+        const resolved = await didCommDocumentService.resolveServicesFromDid(agentContext, `${did}#inline-1`)
+
+        expect(resolved.map(({ serviceEndpoint }) => serviceEndpoint)).toEqual(['https://second.example'])
+      })
+
+      test('throws when two services have the same id', async () => {
+        mockFunction(didResolverService.resolveDidDocument).mockResolvedValue(
+          new DidDocument({
+            id: did,
+            verificationMethod: [recipientKey],
+            authentication: [recipientKey.id],
+            service: [
+              createService('#inline-0', 'https://first.example'),
+              createService('#inline-0', 'https://second.example'),
+            ],
+          })
+        )
+
+        await expect(didCommDocumentService.resolveServicesFromDid(agentContext, `${did}#inline-0`)).rejects.toThrow(
+          /Conflicting definitions/
+        )
+      })
+    })
+
+    test('resolves the did without the query of a did url, which could select another version', async () => {
+      const did = 'did:example:versioned'
+      const recipientKey = {
+        type: 'Ed25519VerificationKey2018',
+        controller: did,
+        id: '#key-1',
+        publicKeyBase58: 'GyYtYWU1vjwd5PFJM4VSX5aUiSV3TyZMuLBJBTQvfdF8',
+      }
       mockFunction(didResolverService.resolveDidDocument).mockResolvedValue(
         new DidDocument({
           id: did,
           verificationMethod: [recipientKey],
           authentication: [recipientKey.id],
           service: [
-            createService('#inline-0', 'https://first.example'),
-            createService('#inline-1', 'https://second.example'),
+            new DidCommV1Service({
+              id: '#inline-0',
+              serviceEndpoint: 'https://current.example',
+              recipientKeys: [recipientKey.id],
+              priority: 0,
+            }),
           ],
         })
       )
+      const didUrl = `${did}?versionTime=2021-01-01T00:00:00Z`
 
-      const resolved = await didCommDocumentService.resolveServicesFromDid(agentContext, `${did}#inline-1`)
+      const resolved = await didCommDocumentService.resolveServicesFromDid(agentContext, didUrl)
+      const { versions } = await didCommDocumentService.getSupportedDidCommVersionsFromDidDoc(agentContext, didUrl)
 
-      expect(resolved.map(({ serviceEndpoint }) => serviceEndpoint)).toEqual(['https://second.example'])
+      expect(resolved.map(({ serviceEndpoint }) => serviceEndpoint)).toEqual(['https://current.example'])
+      expect(versions).toEqual(['v1'])
+      expect(mockFunction(didResolverService.resolveDidDocument).mock.calls).toEqual([
+        [agentContext, did],
+        [agentContext, did],
+      ])
     })
 
     test('resolves NewDidCommV2Service routingKeys for mediation (DIDCommMessaging endpoint)', async () => {

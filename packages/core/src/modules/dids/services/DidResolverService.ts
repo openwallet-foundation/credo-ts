@@ -216,7 +216,6 @@ export class DidResolverService {
     { allowedPurposes, resolutionOptions }: DidDereferenceVerificationMethodOptions = {}
   ) {
     const resolved = await this.resolveForDereferencing(agentContext, didUrl, resolutionOptions)
-    // The same message as resolveDidDocument, which migrated callers used before
     if ('error' in resolved) {
       throw new CredoError(`Unable to resolve did document for did '${didUrl}': ${resolved.error} ${resolved.message}`)
     }

@@ -982,9 +982,11 @@ export class DidCommDcqlProofFormatService implements DidCommProofFormatService<
     didUrl: string,
     purposes?: DidPurpose[]
   ): Promise<Kms.PublicJwk> {
-    const didDocument = await agentContext.resolve(DidsApi).resolveDidDocument(didUrl)
+    const { verificationMethod } = await agentContext
+      .resolve(DidsApi)
+      .dereferenceVerificationMethod(didUrl, { allowedPurposes: purposes })
 
-    return getPublicJwkFromVerificationMethod(didDocument.dereferenceKey(didUrl, purposes))
+    return getPublicJwkFromVerificationMethod(verificationMethod)
   }
 
   private assertFreshIssuedAt(agentContext: AgentContext, issuedAt: unknown): void {
